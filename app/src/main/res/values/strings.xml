@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">PTship Tài xế</string>
+    <string name="tab_home">Trang chủ</string>
+    <string name="tab_earnings">Thu nhập</string>
+    <string name="tab_wallet">Ví</string>
+    <string name="tab_history">Lịch sử</string>
+    <string name="tab_profile">Hồ sơ</string>
+    <string name="go_online">Mở nhận chuyến</string>
+    <string name="is_online">Đang nhận chuyến</string>
+    <string name="today_earnings">Hôm nay</string>
+    <string name="create_ride">Tạo cuốc</string>
+    <string name="fav_dest">Điểm đến</string>
+    <string name="accept_trip">Nhận chuyến</string>
+    <string name="skip_trip">Bỏ qua</string>
+    <string name="arrived_pickup">Đã đến điểm đón</string>
+    <string name="start_trip">Bắt đầu chuyến</string>
+    <string name="complete_trip">Hoàn thành chuyến</string>
+    <string name="cancel_trip">Hủy chuyến</string>
+</resources>

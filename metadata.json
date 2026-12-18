@@ -1,0 +1,6 @@
+{
+  "name": "PTship Tài xế",
+  "description": "Ứng dụng tài xế PTship dạng bản đồ toàn màn hình với nhận chuyến, tạo cuốc, ví, thu nhập, chi phí, hiệu suất và điểm đến yêu thích.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
