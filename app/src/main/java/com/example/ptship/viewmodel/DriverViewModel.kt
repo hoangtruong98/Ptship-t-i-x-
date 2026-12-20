@@ -34,6 +34,7 @@ class DriverViewModel : ViewModel() {
     private var ordersPollJob: Job? = null
     private var ordersWatchdogJob: Job? = null
     private var approvalPollJob: Job? = null
+    private var demandPollJob: Job? = null
     private var sequenceId = 101
 
     private var injectedDb: FirebaseFirestore? = null
@@ -43,6 +44,7 @@ class DriverViewModel : ViewModel() {
 
     private var ordersListener: ListenerRegistration? = null
     private var approvalListener: ListenerRegistration? = null
+    private var demandListener: ListenerRegistration? = null
 
     fun attachFirestore(db: FirebaseFirestore?, enableCloudFallback: Boolean = false) {
         useCloudRestFallback = useCloudRestFallback || enableCloudFallback
@@ -50,8 +52,53 @@ class DriverViewModel : ViewModel() {
             injectedDb = db
         }
         loadActiveProvinces()
+        startDemandHeatmapListener()
         if (_uiState.value.isAuthenticated && _uiState.value.isOnline) {
             startRealtimeOrdersListener(_uiState.value.currentAccount)
+        }
+    }
+
+    private fun startDemandHeatmapListener() {
+        demandListener?.remove()
+        demandPollJob?.cancel()
+        val db = firestoreDb
+        if (db != null) {
+            demandListener = db.collection("orders")
+                .limit(150)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        if (useCloudRestFallback && (demandPollJob == null || demandPollJob?.isActive != true)) {
+                            startDemandHeatmapRestPolling()
+                        }
+                        return@addSnapshotListener
+                    }
+                    demandPollJob?.cancel()
+                    if (snap == null) return@addSnapshotListener
+                    val counts = mutableMapOf<Pair<Int, Int>, Int>()
+                    for (doc in snap.documents) {
+                        val status = (safeFieldString(doc, "status") ?: "").lowercase(Locale.ROOT)
+                        if (status == "cancelled" || status == "rejected") continue
+                        val lat = doc.getDouble("pickupLat") ?: doc.getDouble("lat") ?: continue
+                        val lng = doc.getDouble("pickupLng") ?: doc.getDouble("lng") ?: continue
+                        if (lat == 0.0 && lng == 0.0) continue
+                        val cell = demandCellKey(lat, lng)
+                        counts[cell] = (counts[cell] ?: 0) + 1
+                    }
+                    _uiState.value = _uiState.value.copy(demandZoneCounts = counts)
+                }
+        } else if (useCloudRestFallback) {
+            startDemandHeatmapRestPolling()
+        }
+    }
+
+    private fun startDemandHeatmapRestPolling() {
+        demandPollJob?.cancel()
+        demandPollJob = viewModelScope.launch {
+            while (isActive) {
+                val counts = FirestoreRestClient.fetchDemandZoneCounts()
+                _uiState.value = _uiState.value.copy(demandZoneCounts = counts)
+                delay(15_000L)
+            }
         }
     }
 
@@ -143,11 +190,88 @@ class DriverViewModel : ViewModel() {
         }
     }
 
-    fun updateDeviceLocation(lat: Double, lng: Double) {
+    fun updateLocationPermission(granted: Boolean) {
         val s = _uiState.value
-        _uiState.value = s.copy(currentLat = lat, currentLng = lng)
+        _uiState.value = s.copy(
+            hasLocationPermission = granted,
+            locationStatusText = when {
+                !granted -> "Chưa cấp quyền vị trí • Chạm để bật GPS"
+                s.hasLocationFix -> s.locationStatusText
+                else -> "Đang xác định vị trí bạn đứng..."
+            },
+            isLocating = granted && !s.hasLocationFix
+        )
+    }
+
+    fun setLocating(locating: Boolean) {
+        val s = _uiState.value
+        _uiState.value = s.copy(
+            isLocating = locating,
+            locationStatusText = if (locating && !s.hasLocationFix) "Đang lấy tọa độ GPS chính xác..." else s.locationStatusText
+        )
+    }
+
+    fun updateDeviceLocation(lat: Double, lng: Double, accuracyMeters: Float = 0f, isRealFix: Boolean = true) {
+        val s = _uiState.value
+        val accText = if (accuracyMeters > 0f) " (±${accuracyMeters.toInt()}m)" else ""
+        val coordText = String.format(Locale.US, "%.5f, %.5f", lat, lng)
+        val isFirstFix = !s.hasLocationFix && isRealFix
+        _uiState.value = s.copy(
+            currentLat = lat,
+            currentLng = lng,
+            hasLocationFix = s.hasLocationFix || isRealFix,
+            isLocating = false,
+            locationAccuracyMeters = if (accuracyMeters > 0f) accuracyMeters else s.locationAccuracyMeters,
+            locationStatusText = "Vị trí hiện tại$accText • $coordText",
+            lastLocationUpdatedAtMs = System.currentTimeMillis(),
+            mapPanX = if (isFirstFix) 0f else s.mapPanX,
+            mapPanY = if (isFirstFix) 0f else s.mapPanY
+        )
         if (s.isAuthenticated && s.isOnline) {
             sendDriverLocation(s.currentAccount.id, lat, lng, isOnline = true)
+        }
+    }
+
+    private fun shouldAcceptOfferByPreferences(offer: TripOffer, s: DriverUiState): Pair<Boolean, Int?> {
+        // Service toggle checks
+        if (offer.serviceType == "delivery_2h" && !s.delivery2hEnabled) return false to null
+        if (offer.serviceType == "bike" && offer.vt == VehicleType.BIKE && !s.bikerEnabled) return false to null
+
+        // Distance check (500m - 800m) when pickup coordinates are present
+        if (offer.pickupLat != null && offer.pickupLng != null) {
+            val dist = calculateDistanceMeters(s.currentLat, s.currentLng, offer.pickupLat, offer.pickupLng).toInt()
+            if (s.hasLocationFix && dist > s.pickupRadiusMeters) {
+                return false to dist
+            }
+            return true to dist
+        }
+        return true to offer.distanceToCustomerMeters
+    }
+
+    private fun deliverMatchedOffer(offer: TripOffer, s: DriverUiState) {
+        val (allowed, distMeters) = shouldAcceptOfferByPreferences(offer, s)
+        if (!allowed) return
+        val enrichedOffer = offer.copy(distanceToCustomerMeters = distMeters)
+        if (s.effectiveAutoAcceptEnabled) {
+            val reasonTag = if (s.isAutoAcceptForced) " (tỷ lệ ${s.acceptanceRatePercent}% < 67%)" else ""
+            val notif = DriverNotificationItem(
+                title = "⚡ Tự động nhận đơn ${enrichedOffer.code.ifEmpty { "#${enrichedOffer.id}" }}",
+                message = "${enrichedOffer.serviceLabelVi} • Đón tại ${enrichedOffer.a}" +
+                    (if (distMeters != null) " (cách ${distMeters}m)" else "") + reasonTag
+            )
+            _uiState.value = _uiState.value.copy(
+                activeOffer = enrichedOffer,
+                offerCountdownSec = 30,
+                offeredTripCount = _uiState.value.offeredTripCount + 1,
+                notifications = listOf(notif) + _uiState.value.notifications
+            )
+            acceptOffer()
+        } else {
+            _uiState.value = _uiState.value.copy(
+                activeOffer = enrichedOffer,
+                offerCountdownSec = 30,
+                offeredTripCount = _uiState.value.offeredTripCount + 1
+            )
         }
     }
 
@@ -246,8 +370,18 @@ class DriverViewModel : ViewModel() {
                             val dropoff = safeFieldString(doc, "dropoffAddress")
                                 ?: safeFieldString(doc, "dropoff")
                                 ?: "Điểm đến khách hàng (${provinceDisplayName(provinceId)})"
-                            val vtStr = safeFieldString(doc, "vehicleType") ?: s.selectedVehicleType.code
+                            val vtStr = (safeFieldString(doc, "vehicleType") ?: s.selectedVehicleType.code).lowercase(Locale.ROOT)
+                            val rawService = (safeFieldString(doc, "serviceType") ?: vtStr).lowercase(Locale.ROOT)
                             val vt = if (vtStr == "car") VehicleType.CAR else VehicleType.BIKE
+                            val serviceType = when {
+                                rawService.contains("delivery") || rawService.contains("express") || rawService.contains("2h") || rawService.contains("ship") -> "delivery_2h"
+                                vt == VehicleType.CAR -> "car"
+                                else -> "bike"
+                            }
+                            val pickupLat = doc.getDouble("pickupLat") ?: doc.getDouble("lat")
+                            val pickupLng = doc.getDouble("pickupLng") ?: doc.getDouble("lng")
+                            val dropoffLat = doc.getDouble("dropoffLat")
+                            val dropoffLng = doc.getDouble("dropoffLng")
                             val dId = safeFieldString(doc, "driverId") ?: account.id
                             val dName = safeFieldString(doc, "driverName") ?: account.name
 
@@ -265,14 +399,18 @@ class DriverViewModel : ViewModel() {
                                 provinceId = provinceId,
                                 zoneName = zoneName,
                                 customCommission = customComm,
-                                customDriverNet = customNet
+                                customDriverNet = customNet,
+                                serviceType = serviceType,
+                                pickupLat = pickupLat,
+                                pickupLng = pickupLng,
+                                dropoffLat = dropoffLat,
+                                dropoffLng = dropoffLng
                             )
-                            _uiState.value = _uiState.value.copy(
-                                activeOffer = offer,
-                                offerCountdownSec = 30,
-                                offeredTripCount = _uiState.value.offeredTripCount + 1
-                            )
-                            break
+                            val (allowed, _) = shouldAcceptOfferByPreferences(offer, _uiState.value)
+                            if (allowed) {
+                                deliverMatchedOffer(offer, _uiState.value)
+                                break
+                            }
                         }
                     }
                 }
@@ -330,12 +468,11 @@ class DriverViewModel : ViewModel() {
                                     defaultVehicleType = s.selectedVehicleType,
                                     provinceNameResolver = ::provinceDisplayName
                                 )
-                                _uiState.value = _uiState.value.copy(
-                                    activeOffer = offer,
-                                    offerCountdownSec = 30,
-                                    offeredTripCount = _uiState.value.offeredTripCount + 1
-                                )
-                                break
+                                val (allowed, _) = shouldAcceptOfferByPreferences(offer, _uiState.value)
+                                if (allowed) {
+                                    deliverMatchedOffer(offer, _uiState.value)
+                                    break
+                                }
                             }
                         }
                     }
@@ -1404,6 +1541,11 @@ class DriverViewModel : ViewModel() {
                         "status" to "active",
                         "lat" to roundedLat,
                         "lng" to roundedLng,
+                        "pickupRadiusMeters" to _uiState.value.pickupRadiusMeters,
+                        "autoAcceptEnabled" to _uiState.value.effectiveAutoAcceptEnabled,
+                        "acceptanceRatePercent" to _uiState.value.acceptanceRatePercent,
+                        "bikerEnabled" to _uiState.value.bikerEnabled,
+                        "delivery2hEnabled" to _uiState.value.delivery2hEnabled,
                         "locUpdatedAt" to System.currentTimeMillis(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ),
@@ -1419,6 +1561,14 @@ class DriverViewModel : ViewModel() {
                         isOnline = true,
                         account = acc,
                         approvedVehicleCodes = vehicleCodes
+                    )
+                    FirestoreRestClient.syncDriverDispatchPreferences(
+                        driverId = acc.id,
+                        phone = acc.phone,
+                        pickupRadiusMeters = _uiState.value.pickupRadiusMeters,
+                        autoAcceptEnabled = _uiState.value.effectiveAutoAcceptEnabled,
+                        bikerEnabled = _uiState.value.bikerEnabled,
+                        delivery2hEnabled = _uiState.value.delivery2hEnabled
                     )
                 }
             }
@@ -1469,10 +1619,27 @@ class DriverViewModel : ViewModel() {
         } else {
             _uiState.value.rejectedOrderIds
         }
-        _uiState.value = _uiState.value.copy(
+        val current = _uiState.value
+        val forceAuto = current.isAutoAcceptForced
+        val nextNotifications = if (forceAuto && !current.autoAcceptEnabled) {
+            listOf(
+                DriverNotificationItem(
+                    title = "Đã bật tự động nhận đơn bắt buộc",
+                    message = "Tỷ lệ nhận chuyến hiện là ${current.acceptanceRatePercent}% (dưới 67%). Vui lòng đạt từ 67% trở lên để tắt chế độ này."
+                )
+            ) + current.notifications
+        } else {
+            current.notifications
+        }
+        _uiState.value = current.copy(
             activeOffer = null,
-            rejectedOrderIds = updatedRejected
+            rejectedOrderIds = updatedRejected,
+            autoAcceptEnabled = if (forceAuto) true else current.autoAcceptEnabled,
+            notifications = nextNotifications
         )
+        if (forceAuto) {
+            syncDispatchPreferencesToCloud()
+        }
     }
 
     fun completeTrip() {
@@ -1682,8 +1849,10 @@ class DriverViewModel : ViewModel() {
         ordersPollJob?.cancel()
         ordersWatchdogJob?.cancel()
         approvalPollJob?.cancel()
+        demandPollJob?.cancel()
         ordersListener?.remove()
         approvalListener?.remove()
+        demandListener?.remove()
     }
 
     fun createManualRide(pickup: String, dropoff: String, priceStr: String) {
@@ -1786,6 +1955,92 @@ class DriverViewModel : ViewModel() {
         _uiState.value = _uiState.value.copy(soundEnabled = !_uiState.value.soundEnabled)
     }
 
+    private fun syncDispatchPreferencesToCloud() {
+        val s = _uiState.value
+        if (!s.isAuthenticated) return
+        val acc = s.currentAccount
+        val db = firestoreDb
+        if (db != null) {
+            db.collection("drivers").document(acc.id).set(
+                mapOf(
+                    "pickupRadiusMeters" to s.pickupRadiusMeters,
+                    "autoAcceptEnabled" to s.effectiveAutoAcceptEnabled,
+                    "acceptanceRatePercent" to s.acceptanceRatePercent,
+                    "bikerEnabled" to s.bikerEnabled,
+                    "delivery2hEnabled" to s.delivery2hEnabled,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).addOnFailureListener {
+                if (useCloudRestFallback) {
+                    viewModelScope.launch {
+                        FirestoreRestClient.syncDriverDispatchPreferences(
+                            driverId = acc.id,
+                            phone = acc.phone,
+                            pickupRadiusMeters = s.pickupRadiusMeters,
+                            autoAcceptEnabled = s.effectiveAutoAcceptEnabled,
+                            bikerEnabled = s.bikerEnabled,
+                            delivery2hEnabled = s.delivery2hEnabled
+                        )
+                    }
+                }
+            }
+        } else if (useCloudRestFallback) {
+            viewModelScope.launch {
+                FirestoreRestClient.syncDriverDispatchPreferences(
+                    driverId = acc.id,
+                    phone = acc.phone,
+                    pickupRadiusMeters = s.pickupRadiusMeters,
+                    autoAcceptEnabled = s.effectiveAutoAcceptEnabled,
+                    bikerEnabled = s.bikerEnabled,
+                    delivery2hEnabled = s.delivery2hEnabled
+                )
+            }
+        }
+    }
+
+    fun setPickupRadius(meters: Int) {
+        val clamped = meters.coerceIn(500, 800)
+        _uiState.value = _uiState.value.copy(pickupRadiusMeters = clamped)
+        syncDispatchPreferencesToCloud()
+    }
+
+    fun recordAcceptanceStatsForTesting(offered: Int, accepted: Int) {
+        val next = _uiState.value.copy(
+            offeredTripCount = offered.coerceAtLeast(0),
+            acceptedTripCount = accepted.coerceIn(0, offered.coerceAtLeast(0))
+        )
+        _uiState.value = next.copy(
+            autoAcceptEnabled = if (next.isAutoAcceptForced) true else next.autoAcceptEnabled
+        )
+    }
+
+    fun toggleAutoAccept() {
+        val s = _uiState.value
+        if (s.isAutoAcceptForced) {
+            _uiState.value = s.copy(
+                autoAcceptEnabled = true,
+                walletMessage = "Tỷ lệ nhận chuyến dưới 67% (${s.acceptanceRatePercent}%) — bắt buộc bật tự động nhận đơn."
+            )
+            syncDispatchPreferencesToCloud()
+            return
+        }
+        _uiState.value = s.copy(autoAcceptEnabled = !s.autoAcceptEnabled)
+        syncDispatchPreferencesToCloud()
+    }
+
+    fun toggleBiker() {
+        val s = _uiState.value
+        _uiState.value = s.copy(bikerEnabled = !s.bikerEnabled)
+        syncDispatchPreferencesToCloud()
+    }
+
+    fun toggleDelivery2h() {
+        val s = _uiState.value
+        _uiState.value = s.copy(delivery2hEnabled = !s.delivery2hEnabled)
+        syncDispatchPreferencesToCloud()
+    }
+
     fun updateLinkedBank(name: String, number: String, bank: String) {
         val cleanName = name.trim().uppercase()
         val cleanNum = number.trim().filter { it.isDigit() }
@@ -1859,12 +2114,17 @@ class DriverViewModel : ViewModel() {
     // --- Map Controls ---
 
     fun zoomIn() {
-        val z = (_uiState.value.mapZoom * 1.25f).coerceIn(0.6f, 3.0f)
+        val z = (_uiState.value.mapZoom * 1.35f).coerceIn(0.25f, 4.0f)
         _uiState.value = _uiState.value.copy(mapZoom = z)
     }
 
     fun zoomOut() {
-        val z = (_uiState.value.mapZoom * 0.8f).coerceIn(0.6f, 3.0f)
+        val z = (_uiState.value.mapZoom * 0.74f).coerceIn(0.25f, 4.0f)
+        _uiState.value = _uiState.value.copy(mapZoom = z)
+    }
+
+    fun pinchZoom(scaleChange: Float) {
+        val z = (_uiState.value.mapZoom * scaleChange).coerceIn(0.25f, 4.0f)
         _uiState.value = _uiState.value.copy(mapZoom = z)
     }
 
@@ -1874,8 +2134,8 @@ class DriverViewModel : ViewModel() {
 
     fun panMap(dx: Float, dy: Float) {
         _uiState.value = _uiState.value.copy(
-            mapPanX = (_uiState.value.mapPanX + dx).coerceIn(-400f, 400f),
-            mapPanY = (_uiState.value.mapPanY + dy).coerceIn(-400f, 400f)
+            mapPanX = (_uiState.value.mapPanX + dx).coerceIn(-2500f, 2500f),
+            mapPanY = (_uiState.value.mapPanY + dy).coerceIn(-2500f, 2500f)
         )
     }
 }

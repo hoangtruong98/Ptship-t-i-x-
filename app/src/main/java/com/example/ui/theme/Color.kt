@@ -20,3 +20,17 @@ val PtWarningAmber = Color(0xFFB54708)
 val PtWarningSoft = Color(0xFFFEF3E7)
 val PtErrorRed = Color(0xFFC0392B)
 val PtErrorRedSoft = Color(0xFFFCECEC)
+
+// PTship Driver Mockup Tokens
+val PtNavyDeep = Color(0xFF081A36)
+val PtNavyMid = Color(0xFF0E2A54)
+val PtNavyLight = Color(0xFF133668)
+val PtGoldBadge = Color(0xFFF5C451)
+val PtGoldText = Color(0xFF0B1E3D)
+val PtCyanPill = Color(0xFF38BDF8)
+val PtEmeraldBright = Color(0xFF22C55E)
+val PtEmeraldDeep = Color(0xFF059669)
+val PtRouteOrange = Color(0xFFF97316)
+val PtNavInactive = Color(0xFF64748B)
+val PtMapBluePin = Color(0xFF2563EB)
+

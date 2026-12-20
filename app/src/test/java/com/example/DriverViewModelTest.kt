@@ -199,5 +199,81 @@ class DriverViewModelTest {
         assertEquals("19033456789012", vm.uiState.value.bankNumber)
         assertEquals("NGUYEN VAN AN", vm.uiState.value.bankAccountName)
     }
+
+    @Test
+    fun pickupRadiusAndDispatchTogglesAndGpsUpdateWork() {
+        val vm = DriverViewModel()
+        vm.login("0901234567", "123456")
+
+        // Radius clamped strictly within 500m..800m
+        assertEquals(500, vm.uiState.value.pickupRadiusMeters)
+        vm.setPickupRadius(200)
+        assertEquals(500, vm.uiState.value.pickupRadiusMeters)
+        vm.setPickupRadius(650)
+        assertEquals(650, vm.uiState.value.pickupRadiusMeters)
+        vm.setPickupRadius(1200)
+        assertEquals(800, vm.uiState.value.pickupRadiusMeters)
+
+        // Toggle auto-accept, Biker, Delivery 2h
+        assertFalse(vm.uiState.value.autoAcceptEnabled)
+        vm.toggleAutoAccept()
+        assertTrue(vm.uiState.value.autoAcceptEnabled)
+
+        assertTrue(vm.uiState.value.bikerEnabled)
+        vm.toggleBiker()
+        assertFalse(vm.uiState.value.bikerEnabled)
+
+        assertTrue(vm.uiState.value.delivery2hEnabled)
+        vm.toggleDelivery2h()
+        assertFalse(vm.uiState.value.delivery2hEnabled)
+
+        // GPS location update works even before going online
+        assertFalse(vm.uiState.value.isOnline)
+        vm.updateDeviceLocation(lat = 21.1861, lng = 106.0763, accuracyMeters = 10f, isRealFix = true)
+        assertTrue(vm.uiState.value.hasLocationFix)
+        assertEquals(21.1861, vm.uiState.value.currentLat, 0.0001)
+        assertEquals(106.0763, vm.uiState.value.currentLng, 0.0001)
+        assertTrue(vm.uiState.value.locationStatusText.contains("±10m"))
+
+        // Haversine sanity check (~600m north)
+        val dist = com.example.ptship.model.calculateDistanceMeters(21.1861, 106.0763, 21.1915, 106.0763)
+        assertTrue("Expected distance ~600m, got $dist", dist in 550.0..650.0)
+
+        // Demand heatmap cell bucketing
+        val cellA = com.example.ptship.model.demandCellKey(21.0285, 105.8542)
+        val cellB = com.example.ptship.model.demandCellKey(21.0290, 105.8548)
+        assertEquals(cellA, cellB)
+    }
+
+    @Test
+    fun acceptanceRate67ThresholdControlsAutoAccept() {
+        val vm = DriverViewModel()
+        vm.login("0901234567", "123456")
+
+        // New driver (0 offers = 100%) can freely toggle ON/OFF
+        assertEquals(100, vm.uiState.value.acceptanceRatePercent)
+        assertFalse(vm.uiState.value.isAutoAcceptForced)
+        vm.toggleAutoAccept()
+        assertTrue(vm.uiState.value.autoAcceptEnabled)
+        vm.toggleAutoAccept()
+        assertFalse(vm.uiState.value.autoAcceptEnabled)
+
+        // Drop below 67% (6 accepted / 10 offered = 60%) -> forced ON and locked
+        vm.recordAcceptanceStatsForTesting(offered = 10, accepted = 6)
+        assertEquals(60, vm.uiState.value.acceptanceRatePercent)
+        assertTrue(vm.uiState.value.isAutoAcceptForced)
+        assertTrue(vm.uiState.value.effectiveAutoAcceptEnabled)
+        vm.toggleAutoAccept() // Attempt to disable should stay forced ON
+        assertTrue(vm.uiState.value.effectiveAutoAcceptEnabled)
+        assertTrue(vm.uiState.value.autoAcceptEnabled)
+
+        // Reach >= 67% (7 accepted / 10 offered = 70%) -> unlocked, can toggle OFF/ON
+        vm.recordAcceptanceStatsForTesting(offered = 10, accepted = 7)
+        assertEquals(70, vm.uiState.value.acceptanceRatePercent)
+        assertFalse(vm.uiState.value.isAutoAcceptForced)
+        vm.toggleAutoAccept()
+        assertFalse(vm.uiState.value.autoAcceptEnabled)
+        assertFalse(vm.uiState.value.effectiveAutoAcceptEnabled)
+    }
 }
 

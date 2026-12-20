@@ -772,6 +772,73 @@ object FirestoreRestClient {
         }
     }
 
+    suspend fun syncDriverDispatchPreferences(
+        driverId: String,
+        phone: String,
+        pickupRadiusMeters: Int,
+        autoAcceptEnabled: Boolean,
+        bikerEnabled: Boolean,
+        delivery2hEnabled: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val fields = JSONObject()
+                .put("pickupRadiusMeters", intField(pickupRadiusMeters.toLong()))
+                .put("autoAcceptEnabled", boolField(autoAcceptEnabled))
+                .put("bikerEnabled", boolField(bikerEnabled))
+                .put("delivery2hEnabled", boolField(delivery2hEnabled))
+                .put("updatedAt", tsField(isoNow()))
+            val url = "$BASE_URL/documents/drivers/$driverId" +
+                "?updateMask.fieldPaths=pickupRadiusMeters" +
+                "&updateMask.fieldPaths=autoAcceptEnabled" +
+                "&updateMask.fieldPaths=bikerEnabled" +
+                "&updateMask.fieldPaths=delivery2hEnabled" +
+                "&updateMask.fieldPaths=updatedAt&key=$API_KEY"
+            val (code, _) = executeWith403Recovery(
+                method = "PATCH",
+                url = url,
+                jsonBody = JSONObject().put("fields", fields).toString(),
+                phoneHint = phone
+            )
+            code in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun fetchDemandZoneCounts(): Map<Pair<Int, Int>, Int> = withContext(Dispatchers.IO) {
+        try {
+            val queryJson = JSONObject().put(
+                "structuredQuery",
+                JSONObject()
+                    .put("from", JSONArray().put(JSONObject().put("collectionId", "orders")))
+                    .put("limit", 150)
+            ).toString()
+
+            val (code, raw) = executeWith403Recovery(
+                method = "POST",
+                url = "$BASE_URL/documents:runQuery?key=$API_KEY",
+                jsonBody = queryJson
+            )
+            if (code !in 200..299) return@withContext emptyMap()
+            val arr = JSONArray(raw.ifEmpty { "[]" })
+            val counts = mutableMapOf<Pair<Int, Int>, Int>()
+            for (i in 0 until arr.length()) {
+                val doc = arr.optJSONObject(i)?.optJSONObject("document") ?: continue
+                val fields = doc.optJSONObject("fields") ?: continue
+                val status = (readString(fields, "status") ?: "").lowercase(Locale.ROOT)
+                if (status == "cancelled" || status == "rejected") continue
+                val lat = readDouble(fields, "pickupLat") ?: readDouble(fields, "lat") ?: continue
+                val lng = readDouble(fields, "pickupLng") ?: readDouble(fields, "lng") ?: continue
+                if (lat == 0.0 && lng == 0.0) continue
+                val key = com.example.ptship.model.demandCellKey(lat, lng)
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+            counts
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
     fun parseTripOfferFromRest(
         docId: String,
         fields: JSONObject,
@@ -792,8 +859,18 @@ object FirestoreRestClient {
         val dropoff = readString(fields, "dropoffAddress")
             ?: readString(fields, "dropoff")
             ?: "Điểm đến khách hàng (${provinceNameResolver(provinceId)})"
-        val vtStr = readString(fields, "vehicleType") ?: defaultVehicleType.code
+        val vtStr = (readString(fields, "vehicleType") ?: defaultVehicleType.code).lowercase(Locale.ROOT)
+        val rawService = (readString(fields, "serviceType") ?: vtStr).lowercase(Locale.ROOT)
         val vt = if (vtStr == "car") VehicleType.CAR else VehicleType.BIKE
+        val serviceType = when {
+            rawService.contains("delivery") || rawService.contains("express") || rawService.contains("2h") || rawService.contains("ship") -> "delivery_2h"
+            vt == VehicleType.CAR -> "car"
+            else -> "bike"
+        }
+        val pickupLat = readDouble(fields, "pickupLat") ?: readDouble(fields, "lat")
+        val pickupLng = readDouble(fields, "pickupLng") ?: readDouble(fields, "lng")
+        val dropoffLat = readDouble(fields, "dropoffLat")
+        val dropoffLng = readDouble(fields, "dropoffLng")
         val dId = readString(fields, "driverId") ?: account.id
         val dName = readString(fields, "driverName") ?: account.name
 
@@ -811,7 +888,12 @@ object FirestoreRestClient {
             provinceId = provinceId,
             zoneName = zoneName,
             customCommission = customComm,
-            customDriverNet = customNet
+            customDriverNet = customNet,
+            serviceType = serviceType,
+            pickupLat = pickupLat,
+            pickupLng = pickupLng,
+            dropoffLat = dropoffLat,
+            dropoffLng = dropoffLng
         )
     }
 }

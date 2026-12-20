@@ -78,7 +78,13 @@ data class TripOffer(
     val provinceId: String = "hanoi",
     val zoneName: String = "",
     val customCommission: Long? = null,
-    val customDriverNet: Long? = null
+    val customDriverNet: Long? = null,
+    val serviceType: String = "bike", // "bike", "delivery_2h", "car"
+    val pickupLat: Double? = null,
+    val pickupLng: Double? = null,
+    val dropoffLat: Double? = null,
+    val dropoffLng: Double? = null,
+    val distanceToCustomerMeters: Int? = null
 ) {
     fun netAmount(commissionRate: Int): Long {
         if (customDriverNet != null) return customDriverNet.coerceAtLeast(0L)
@@ -90,6 +96,20 @@ data class TripOffer(
         if (customCommission != null) return customCommission.coerceAtLeast(0L)
         return Math.round(amt * commissionRate / 100.0)
     }
+
+    val serviceLabelVi: String
+        get() = when {
+            serviceType == "delivery_2h" -> "Chuyển hàng 2h"
+            vt == VehicleType.CAR -> "Ô tô"
+            else -> "Biker"
+        }
+
+    val serviceIcon: String
+        get() = when {
+            serviceType == "delivery_2h" -> "📦"
+            vt == VehicleType.CAR -> "🚗"
+            else -> "🛵"
+        }
 }
 
 data class CompletedTrip(
@@ -159,8 +179,12 @@ data class DriverUiState(
     val notifications: List<DriverNotificationItem> = SampleData.defaultNotifications,
     val favoriteDestinations: List<String> = SampleData.defaultFavorites,
 
-    // App Settings
+    // App Settings & Dispatch Preferences
     val soundEnabled: Boolean = true,
+    val pickupRadiusMeters: Int = 500, // 500m - 800m
+    val autoAcceptEnabled: Boolean = false,
+    val bikerEnabled: Boolean = true,
+    val delivery2hEnabled: Boolean = true,
     val commissionRate: Int = 20,
     val bankAccountName: String = "HOANG VAN TRUONG",
     val bankNumber: String = "102871347018",
@@ -172,15 +196,61 @@ data class DriverUiState(
     val mapPanY: Float = 0f,
     val mapZoom: Float = 1.0f,
 
-    // Status / Feedback toast
+    // Status / Feedback toast & Live GPS
     val feedbackMessage: String = "",
     val currentLat: Double = 21.0285,
     val currentLng: Double = 105.8542,
+    val hasLocationFix: Boolean = false,
+    val isLocating: Boolean = false,
+    val hasLocationPermission: Boolean = false,
+    val locationAccuracyMeters: Float = 0f,
+    val locationStatusText: String = "Đang xác định vị trí GPS...",
+    val lastLocationUpdatedAtMs: Long = 0L,
     val isRealtimeConnected: Boolean = false,
-    val rejectedOrderIds: Set<String> = emptySet()
+    val rejectedOrderIds: Set<String> = emptySet(),
+    val demandZoneCounts: Map<Pair<Int, Int>, Int> = emptyMap()
 ) {
     val approvedVehicles: List<DriverVehicle>
         get() = currentAccount.vehicles.filter { it.status == VehicleApprovalStatus.OK }
+
+    val acceptanceRatePercent: Int
+        get() = if (offeredTripCount > 0) {
+            Math.round((acceptedTripCount.toDouble() / offeredTripCount) * 100).toInt()
+        } else {
+            100
+        }
+
+    val isAutoAcceptForced: Boolean
+        get() = offeredTripCount > 0 && acceptanceRatePercent < AUTO_ACCEPT_MIN_RATE_PERCENT
+
+    val effectiveAutoAcceptEnabled: Boolean
+        get() = isAutoAcceptForced || autoAcceptEnabled
+}
+
+const val AUTO_ACCEPT_MIN_RATE_PERCENT = 67
+const val DEMAND_GRID_STEP_DEG = 0.006 // ~660m x 660m grid zones
+const val HIGH_DEMAND_ORDER_THRESHOLD = 3
+
+fun demandCellKey(lat: Double, lng: Double): Pair<Int, Int> {
+    val row = kotlin.math.floor(lat / DEMAND_GRID_STEP_DEG).toInt()
+    val col = kotlin.math.floor(lng / DEMAND_GRID_STEP_DEG).toInt()
+    return row to col
+}
+
+fun calculateDistanceMeters(
+    lat1: Double,
+    lng1: Double,
+    lat2: Double,
+    lng2: Double
+): Double {
+    val earthRadiusMeters = 6_371_000.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLng = Math.toRadians(lng2 - lng1)
+    val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+        kotlin.math.cos(Math.toRadians(lat1)) * kotlin.math.cos(Math.toRadians(lat2)) *
+        kotlin.math.sin(dLng / 2) * kotlin.math.sin(dLng / 2)
+    val c = 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
+    return earthRadiusMeters * c
 }
 
 fun formatVnd(amount: Long): String {

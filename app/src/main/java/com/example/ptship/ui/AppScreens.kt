@@ -1026,6 +1026,11 @@ fun TripHistoryScreen(
 fun SettingsScreen(
     state: DriverUiState,
     onToggleSound: () -> Unit,
+    onSelectVehicleType: (VehicleType) -> Unit,
+    onSetPickupRadius: (Int) -> Unit,
+    onToggleAutoAccept: () -> Unit,
+    onToggleBiker: () -> Unit,
+    onToggleDelivery2h: () -> Unit,
     onLogout: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -1034,10 +1039,169 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(PtBackground)
             .windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         CommonScreenHeader(title = "Cài đặt", onBack = onBack)
+
+        // Dispatch preferences card
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = PtSurface,
+            border = BorderStroke(1.dp, PtBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Nhận chuyến & Dịch vụ",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PtPrimaryBlue,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // Vehicle Type Selector (Xe máy / Ô tô)
+                val approvedTypes = state.approvedVehicles.map { it.type }.distinct()
+                if (approvedTypes.isNotEmpty()) {
+                    Text("Phương tiện hoạt động", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        for (vt in approvedTypes) {
+                            val selected = state.selectedVehicleType == vt
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) PtPrimaryBlue else PtBackground,
+                                border = BorderStroke(1.dp, if (selected) PtPrimaryBlue else PtBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !state.isOnline) { onSelectVehicleType(vt) }
+                                    .testTag("setting_vehicle_${vt.code}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = "${vt.icon} ${vt.labelVi}",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) Color.White else PtTextPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (state.isOnline) {
+                        Text(
+                            text = "Tắt nhận chuyến trước khi đổi loại phương tiện.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PtTextMuted
+                        )
+                    }
+                    HorizontalDivider(color = PtBorder)
+                }
+
+                // 500m - 800m Pickup Radius Slider
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Khoảng cách nhận chuyến", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "${state.pickupRadiusMeters}m",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PtPrimaryBlue,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = state.pickupRadiusMeters.toFloat(),
+                    onValueChange = { onSetPickupRadius((it / 50f).toInt() * 50) },
+                    valueRange = 500f..800f,
+                    steps = 5,
+                    modifier = Modifier.fillMaxWidth().testTag("slider_pickup_radius")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (preset in listOf(500, 650, 800)) {
+                        val selected = state.pickupRadiusMeters == preset
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) PtPrimaryBlue else PtBackground,
+                            border = BorderStroke(1.dp, if (selected) PtPrimaryBlue else PtBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSetPickupRadius(preset) }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "${preset}m",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) Color.White else PtTextPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = "Chỉ nhận chuyến trong bán kính 500m – 800m tính từ vị trí bạn đang đứng.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PtTextMuted
+                )
+
+                HorizontalDivider(color = PtBorder)
+
+                val rate = state.acceptanceRatePercent
+                val forced = state.isAutoAcceptForced
+                val rateColor = if (forced) PtErrorRed else PtOnlineGreen
+                val autoAcceptSubtitle = if (forced) {
+                    "Tỷ lệ nhận chuyến $rate% (dưới 67%) — bắt buộc tự động nhận đơn cho đến khi đạt từ 67% trở lên."
+                } else {
+                    "Tỷ lệ nhận chuyến $rate% (≥ 67%) — bạn có thể tự bật/tắt chế độ nhận đơn."
+                }
+                SettingSwitchRow(
+                    title = if (forced) "⚡ Tự động nhận chuyến (Bắt buộc)" else "⚡ Tự động nhận chuyến",
+                    subtitle = autoAcceptSubtitle,
+                    checked = state.effectiveAutoAcceptEnabled,
+                    enabled = !forced,
+                    onCheckedChange = { onToggleAutoAccept() },
+                    badgeText = "$rate%",
+                    badgeColor = rateColor,
+                    testTag = "switch_auto_accept"
+                )
+
+                HorizontalDivider(color = PtBorder)
+
+                SettingSwitchRow(
+                    title = "🛵 Dịch vụ Biker",
+                    subtitle = "Nhận chuyến xe máy chở khách",
+                    checked = state.bikerEnabled,
+                    onCheckedChange = { onToggleBiker() },
+                    testTag = "switch_biker"
+                )
+
+                HorizontalDivider(color = PtBorder)
+
+                SettingSwitchRow(
+                    title = "📦 Chuyển hàng 2h",
+                    subtitle = "Nhận đơn giao hàng nhanh trong 2 giờ",
+                    checked = state.delivery2hEnabled,
+                    onCheckedChange = { onToggleDelivery2h() },
+                    testTag = "switch_delivery_2h"
+                )
+            }
+        }
 
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -1049,6 +1213,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clickable(onClick = onToggleSound)
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1083,6 +1248,56 @@ fun SettingsScreen(
         ) {
             Text("Đăng xuất", color = Color.White)
         }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+    enabled: Boolean = true,
+    badgeText: String? = null,
+    badgeColor: Color = PtOnlineGreen
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                if (badgeText != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = badgeColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = PtTextMuted)
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 

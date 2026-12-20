@@ -1,5 +1,7 @@
 package com.example.ptship.ui
 
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.animation.core.LinearEasing
@@ -9,58 +11,125 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
+import com.example.ptship.model.DEMAND_GRID_STEP_DEG
 import com.example.ptship.model.DriverUiState
+import com.example.ptship.model.HIGH_DEMAND_ORDER_THRESHOLD
 import com.example.ui.theme.*
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
-import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polygon
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sinh
 
-private const val DEFAULT_MAPS_KEY_PLACEHOLDER = "YOUR_GOOGLE_MAPS_API_KEY"
+private fun isValidGoogleMapsKey(key: String?): Boolean {
+    val clean = key?.trim().orEmpty()
+    return clean.startsWith("AIza") && clean.length >= 30
+}
+
+private fun worldPxToLatLng(px: Double, py: Double, zoom: Int): Pair<Double, Double> {
+    val scale = MapProjection.TILE_SIZE * 2.0.pow(zoom.toDouble())
+    val lng = (px / scale) * 360.0 - 180.0
+    val n = PI - 2.0 * PI * py / scale
+    val lat = Math.toDegrees(kotlin.math.atan(sinh(n)))
+    return lat to lng
+}
+
+private val DemandRedFill = Color(0x52EF4444)
+private val DemandRedStroke = Color(0xCCDC2626)
+private val DemandYellowFill = Color(0x4DFACC15)
+private val DemandYellowStroke = Color(0xCCCA8A04)
+private val DemandWhiteFill = Color(0x42FFFFFF)
+private val DemandWhiteStroke = Color(0x6694A3B8)
 
 @Composable
 fun DriverMapCanvas(
     state: DriverUiState,
     onPanMap: (Float, Float) -> Unit,
+    onPinchZoom: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val mapsKey = remember { BuildConfig.MAPS_API_KEY.trim() }
-    val hasConfiguredMapsKey = false // Always use vector canvas fallback unless valid Google Maps API key is provided
+    val context = LocalContext.current
+    val hasConfiguredMapsKey = remember(context) {
+        val buildConfigValid = isValidGoogleMapsKey(BuildConfig.MAPS_API_KEY)
+        val manifestValid = try {
+            val appInfo = context.packageManager.getApplicationInfo(
+                context.packageName,
+                PackageManager.GET_META_DATA
+            )
+            val metaKey = appInfo.metaData?.getString("com.google.android.geo.API_KEY")
+            isValidGoogleMapsKey(metaKey)
+        } catch (_: Exception) {
+            false
+        }
+        buildConfigValid && manifestValid
+    }
 
     key(hasConfiguredMapsKey) {
         if (hasConfiguredMapsKey) {
             GoogleMapLayer(state = state, modifier = modifier)
         } else {
-            VectorFallbackMapLayer(state = state, onPanMap = onPanMap, modifier = modifier)
+            LiveOsmMapLayer(
+                state = state,
+                onPanMap = onPanMap,
+                onPinchZoom = onPinchZoom,
+                modifier = modifier
+            )
         }
     }
 }
@@ -71,7 +140,7 @@ private fun GoogleMapLayer(
     modifier: Modifier = Modifier
 ) {
     val driverLatLng = LatLng(state.currentLat, state.currentLng)
-    val targetZoom = (15.5f + ln(state.mapZoom.toDouble()).toFloat() * 2.5f).coerceIn(10f, 19f)
+    val targetZoom = (15.0f + ln(state.mapZoom.toDouble()).toFloat() * 2.2f).coerceIn(11f, 19f)
     val cameraPositionState = rememberCameraPositionState {
         position = CameraPosition.fromLatLngZoom(driverLatLng, targetZoom)
     }
@@ -115,29 +184,56 @@ private fun GoogleMapLayer(
         ),
         onMapLoaded = { isMapLoaded = true }
     ) {
+        // Demand grid polygons around driver
+        val baseRow = floor(state.currentLat / DEMAND_GRID_STEP_DEG).toInt()
+        val baseCol = floor(state.currentLng / DEMAND_GRID_STEP_DEG).toInt()
+        for (r in (baseRow - 3)..(baseRow + 3)) {
+            for (c in (baseCol - 3)..(baseCol + 3)) {
+                val count = state.demandZoneCounts[r to c] ?: 0
+                val minLat = r * DEMAND_GRID_STEP_DEG
+                val maxLat = (r + 1) * DEMAND_GRID_STEP_DEG
+                val minLng = c * DEMAND_GRID_STEP_DEG
+                val maxLng = (c + 1) * DEMAND_GRID_STEP_DEG
+                val (fill, stroke) = when {
+                    count >= HIGH_DEMAND_ORDER_THRESHOLD -> DemandRedFill to DemandRedStroke
+                    count >= 1 -> DemandYellowFill to DemandYellowStroke
+                    else -> DemandWhiteFill to DemandWhiteStroke
+                }
+                Polygon(
+                    points = listOf(
+                        LatLng(minLat, minLng),
+                        LatLng(minLat, maxLng),
+                        LatLng(maxLat, maxLng),
+                        LatLng(maxLat, minLng)
+                    ),
+                    fillColor = fill,
+                    strokeColor = stroke,
+                    strokeWidth = 2f
+                )
+            }
+        }
+
         Marker(
             state = driverMarkerState,
             title = state.currentAccount.name.ifEmpty { "Tài xế PTship" },
-            snippet = if (state.isOnline) "Đang nhận chuyến" else "Đang ngoại tuyến",
+            snippet = if (state.isOnline) "Đang trực tuyến" else "Ngoại tuyến",
             icon = BitmapDescriptorFactory.defaultMarker(
                 if (state.isOnline) BitmapDescriptorFactory.HUE_CYAN else BitmapDescriptorFactory.HUE_AZURE
             )
         )
 
-        if (state.isOnline) {
-            Circle(
-                center = driverLatLng,
-                radius = 120.0,
-                fillColor = Color(0x3318B6C9),
-                strokeColor = Color(0xAA18B6C9),
-                strokeWidth = 2f
-            )
-        }
-
         val activeTrip = state.currentTrip ?: state.activeOffer
         if (activeTrip != null) {
-            val pickupLatLng = LatLng(state.currentLat + 0.0045, state.currentLng - 0.0038)
-            val dropoffLatLng = LatLng(state.currentLat - 0.0052, state.currentLng + 0.0046)
+            val pickupLatLng = if (activeTrip.pickupLat != null && activeTrip.pickupLng != null) {
+                LatLng(activeTrip.pickupLat, activeTrip.pickupLng)
+            } else {
+                LatLng(state.currentLat + 0.0040, state.currentLng - 0.0032)
+            }
+            val dropoffLatLng = if (activeTrip.dropoffLat != null && activeTrip.dropoffLng != null) {
+                LatLng(activeTrip.dropoffLat, activeTrip.dropoffLng)
+            } else {
+                LatLng(state.currentLat - 0.0048, state.currentLng + 0.0042)
+            }
 
             val pickupMarkerState = remember(activeTrip.id) { MarkerState(position = pickupLatLng) }
             val dropoffMarkerState = remember(activeTrip.id) { MarkerState(position = dropoffLatLng) }
@@ -173,28 +269,41 @@ private fun GoogleMapLayer(
 }
 
 @Composable
-private fun VectorFallbackMapLayer(
+private fun LiveOsmMapLayer(
     state: DriverUiState,
     onPanMap: (Float, Float) -> Unit,
+    onPinchZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "pulse")
-    val pulseSize by infinite.animateFloat(
-        initialValue = 24f,
-        targetValue = 44f,
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val tileLoader = remember(context) { MapTileLoader(context) }
+    val loadedBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var tileTick by remember { mutableIntStateOf(0) }
+
+    val continuousZoom = (14.8f + ln(state.mapZoom.toDouble()).toFloat() * 2.2f).coerceIn(11f, 18.5f)
+    val tileZoom = continuousZoom.roundToInt().coerceIn(11, 18)
+    val scaleFactor = 2.0.pow((continuousZoom - tileZoom).toDouble()).toFloat()
+    val effectiveTilePx = (MapProjection.TILE_SIZE * density.density * scaleFactor).toFloat()
+
+    val infinite = rememberInfiniteTransition(label = "gps_pulse")
+    val pulseProgress by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
+            animation = tween(1600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "pulse_radius"
+        label = "pulse_progress"
     )
 
-    val landmarkPaint = remember {
+    val countPaint = remember {
         Paint().apply {
             isAntiAlias = true
-            textAlign = Paint.Align.LEFT
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            color = Color(0xFF667085).toArgb()
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = Color.White.toArgb()
         }
     }
 
@@ -207,151 +316,294 @@ private fun VectorFallbackMapLayer(
         }
     }
 
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onPanMap(dragAmount.x * 0.6f, dragAmount.y * 0.6f)
+    val (driverWorldX, driverWorldY) = MapProjection.latLngToWorldPx(state.currentLat, state.currentLng, tileZoom)
+    val pxPerTileUnit = effectiveTilePx / MapProjection.TILE_SIZE.toFloat()
+
+    val centerWorldX = driverWorldX - state.mapPanX / pxPerTileUnit
+    val centerWorldY = driverWorldY - state.mapPanY / pxPerTileUnit
+
+    val halfW = canvasSize.width / 2f
+    val halfH = canvasSize.height / 2f
+    val minTileX = if (canvasSize.width > 0) floor((centerWorldX - halfW / pxPerTileUnit) / MapProjection.TILE_SIZE).toInt() else 0
+    val maxTileX = if (canvasSize.width > 0) ceil((centerWorldX + halfW / pxPerTileUnit) / MapProjection.TILE_SIZE).toInt() else 0
+    val minTileY = if (canvasSize.height > 0) floor((centerWorldY - halfH / pxPerTileUnit) / MapProjection.TILE_SIZE).toInt() else 0
+    val maxTileY = if (canvasSize.height > 0) ceil((centerWorldY + halfH / pxPerTileUnit) / MapProjection.TILE_SIZE).toInt() else 0
+
+    LaunchedEffect(tileZoom, minTileX, maxTileX, minTileY, maxTileY) {
+        if (canvasSize.width == 0 || canvasSize.height == 0) return@LaunchedEffect
+        val maxIdx = 1 shl tileZoom
+        for (tx in minTileX..maxTileX) {
+            for (ty in minTileY..maxTileY) {
+                if (ty < 0 || ty >= maxIdx) continue
+                val wrappedX = ((tx % maxIdx) + maxIdx) % maxIdx
+                val key = "${tileZoom}_${wrappedX}_${ty}"
+                if (loadedBitmaps.containsKey(key)) continue
+                val cached = tileLoader.getCached(tileZoom, wrappedX, ty)
+                if (cached != null) {
+                    loadedBitmaps[key] = cached
+                } else {
+                    launch {
+                        val bmp = tileLoader.loadTile(tileZoom, wrappedX, ty)
+                        if (bmp != null) {
+                            loadedBitmaps[key] = bmp
+                            tileTick++
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFFEEF1F5))
     ) {
-        val zoom = state.mapZoom
-        val panX = state.mapPanX
-        val panY = state.mapPanY
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { canvasSize = it }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoomChange, _ ->
+                        if (zoomChange != 1f) {
+                            onPinchZoom(zoomChange)
+                        }
+                        if (pan.x != 0f || pan.y != 0f) {
+                            onPanMap(pan.x, pan.y)
+                        }
+                    }
+                }
+        ) {
+            // Subtle background grid fallback while tiles download
+            val gridStep = 48.dp.toPx()
+            val gridColor = Color(0xFFE1E6EC)
+            var gx = (state.mapPanX % gridStep)
+            while (gx < size.width) {
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+                gx += gridStep
+            }
+            var gy = (state.mapPanY % gridStep)
+            while (gy < size.height) {
+                drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+                gy += gridStep
+            }
 
-        val cx = size.width / 2f
-        val cy = size.height / 2f
+            // 1. OpenStreetMap Live Street Tiles
+            val unusedTick = tileTick
+            if (unusedTick >= 0) {
+                val maxIdx = 1 shl tileZoom
+                val tileSizeInt = ceil(effectiveTilePx).toInt() + 1
+                for (tx in minTileX..maxTileX) {
+                    for (ty in minTileY..maxTileY) {
+                        if (ty < 0 || ty >= maxIdx) continue
+                        val wrappedX = ((tx % maxIdx) + maxIdx) % maxIdx
+                        val key = "${tileZoom}_${wrappedX}_${ty}"
+                        val bmp = loadedBitmaps[key] ?: continue
 
-        fun toScreen(origX: Float, origY: Float): Offset {
-            return Offset(
-                cx + (origX - 195f) * zoom + panX,
-                cy + (origY - 400f) * zoom + panY
+                        val tileWorldLeft = tx * MapProjection.TILE_SIZE
+                        val tileWorldTop = ty * MapProjection.TILE_SIZE
+                        val screenLeft = (size.width / 2f + (tileWorldLeft - centerWorldX) * pxPerTileUnit).roundToInt()
+                        val screenTop = (size.height / 2f + (tileWorldTop - centerWorldY) * pxPerTileUnit).roundToInt()
+
+                        drawImage(
+                            image = bmp.asImageBitmap(),
+                            dstOffset = IntOffset(screenLeft, screenTop),
+                            dstSize = IntSize(tileSizeInt, tileSizeInt)
+                        )
+                    }
+                }
+            }
+
+            fun latLngToScreen(lat: Double, lng: Double): Offset {
+                val (wx, wy) = MapProjection.latLngToWorldPx(lat, lng, tileZoom)
+                return Offset(
+                    (size.width / 2f + (wx - centerWorldX) * pxPerTileUnit).toFloat(),
+                    (size.height / 2f + (wy - centerWorldY) * pxPerTileUnit).toFloat()
+                )
+            }
+
+            // 2. Demand Heatmap Grid Zones (Red = high >=3, Yellow = low 1..2, White = none 0)
+            val (topLeftLat, topLeftLng) = worldPxToLatLng(
+                centerWorldX - size.width / (2f * pxPerTileUnit),
+                centerWorldY - size.height / (2f * pxPerTileUnit),
+                tileZoom
             )
-        }
-
-        // 1. Base Map Background
-        drawRect(color = Color(0xFFEEF0F3))
-
-        // 2. Road Network Grid (matching HTML SVG grid & major roads)
-        // Background patterned grid lines
-        for (i in -4..16) {
-            val y1 = 60f + i * 62f + (Math.abs(i) % 3) * 9f
-            val y2 = 40f + i * 62f + (Math.abs(i) % 4) * 14f
-            val p1 = toScreen(-200f, y1)
-            val p2 = toScreen(600f, y2)
-            drawLine(
-                color = Color.White,
-                start = p1,
-                end = p2,
-                strokeWidth = (if (Math.abs(i) % 5 == 0) 7f else 2.5f) * zoom
+            val (botRightLat, botRightLng) = worldPxToLatLng(
+                centerWorldX + size.width / (2f * pxPerTileUnit),
+                centerWorldY + size.height / (2f * pxPerTileUnit),
+                tileZoom
             )
-        }
+            val minRow = floor(botRightLat / DEMAND_GRID_STEP_DEG).toInt()
+            val maxRow = ceil(topLeftLat / DEMAND_GRID_STEP_DEG).toInt()
+            val minCol = floor(topLeftLng / DEMAND_GRID_STEP_DEG).toInt()
+            val maxCol = ceil(botRightLng / DEMAND_GRID_STEP_DEG).toInt()
 
-        for (i in -3..12) {
-            val x1 = 20f + i * 54f + (Math.abs(i) % 3) * 10f
-            val x2 = 5f + i * 56f + (Math.abs(i) % 2) * 18f
-            val p1 = toScreen(x1, -200f)
-            val p2 = toScreen(x2, 1000f)
-            drawLine(
-                color = Color.White,
-                start = p1,
-                end = p2,
-                strokeWidth = (if (Math.abs(i) % 4 == 0) 7f else 2.5f) * zoom
-            )
-        }
+            val cellCount = (maxRow - minRow + 1) * (maxCol - minCol + 1)
+            if (cellCount in 1..220) {
+                val gap = 2.dp.toPx()
+                val corner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                countPaint.textSize = 11.sp.toPx()
+                for (row in minRow..maxRow) {
+                    for (col in minCol..maxCol) {
+                        val orderCount = state.demandZoneCounts[row to col] ?: 0
+                        val cellTopLeft = latLngToScreen(
+                            (row + 1) * DEMAND_GRID_STEP_DEG,
+                            col * DEMAND_GRID_STEP_DEG
+                        )
+                        val cellBotRight = latLngToScreen(
+                            row * DEMAND_GRID_STEP_DEG,
+                            (col + 1) * DEMAND_GRID_STEP_DEG
+                        )
+                        val left = cellTopLeft.x + gap
+                        val top = cellTopLeft.y + gap
+                        val w = (cellBotRight.x - cellTopLeft.x) - gap * 2
+                        val h = (cellBotRight.y - cellTopLeft.y) - gap * 2
+                        if (w < 8f || h < 8f) continue
 
-        // 3. Curved River (matching HTML: 0,150 120,230 230,150 390,260)
-        val riverPath = Path().apply {
-            val p0 = toScreen(0f, 150f)
-            val p1 = toScreen(120f, 230f)
-            val p2 = toScreen(230f, 150f)
-            val p3 = toScreen(390f, 260f)
-            moveTo(p0.x, p0.y)
-            lineTo(p1.x, p1.y)
-            lineTo(p2.x, p2.y)
-            lineTo(p3.x, p3.y)
-        }
-        drawPath(
-            path = riverPath,
-            color = Color(0xFF9FD3E6),
-            style = Stroke(width = 8f * zoom, cap = StrokeCap.Round)
-        )
+                        val (fill, stroke) = when {
+                            orderCount >= HIGH_DEMAND_ORDER_THRESHOLD -> DemandRedFill to DemandRedStroke
+                            orderCount >= 1 -> DemandYellowFill to DemandYellowStroke
+                            else -> DemandWhiteFill to DemandWhiteStroke
+                        }
 
-        // 4. Landmarks from HTML
-        landmarkPaint.textSize = (13f * density * zoom).coerceIn(10f, 24f)
-        val landmarks = listOf(
-            Triple(30f, 300f, "🏥 Bệnh viện"),
-            Triple(240f, 200f, "🏫 Trường học"),
-            Triple(230f, 470f, "🌳 Công viên"),
-            Triple(50f, 620f, "🏢 Tòa nhà"),
-            Triple(220f, 560f, "🏫 Cao đẳng")
-        )
-        landmarks.forEach { (lx, ly, txt) ->
-            val pos = toScreen(lx, ly)
-            drawContext.canvas.nativeCanvas.drawText(txt, pos.x, pos.y, landmarkPaint)
-        }
+                        drawRoundRect(
+                            color = fill,
+                            topLeft = Offset(left, top),
+                            size = Size(w, h),
+                            cornerRadius = corner
+                        )
+                        drawRoundRect(
+                            color = stroke,
+                            topLeft = Offset(left, top),
+                            size = Size(w, h),
+                            cornerRadius = corner,
+                            style = Stroke(width = if (orderCount > 0) 1.6.dp.toPx() else 1.dp.toPx())
+                        )
 
-        // 5. Active Trip or Offering Route Line
-        val activeTrip = state.currentTrip ?: state.activeOffer
-        if (activeTrip != null) {
-            val driverPos = toScreen(195f, 400f)
-            val pickupPos = toScreen(110f, 320f)
-            val dropoffPos = toScreen(290f, 490f)
+                        if (orderCount > 0 && w >= 42f && h >= 42f) {
+                            val badgeColor = if (orderCount >= HIGH_DEMAND_ORDER_THRESHOLD) {
+                                Color(0xFFDC2626)
+                            } else {
+                                Color(0xFFCA8A04)
+                            }
+                            val cx = left + w / 2f
+                            val cy = top + h / 2f
+                            drawCircle(color = badgeColor, radius = 11.dp.toPx(), center = Offset(cx, cy))
+                            drawContext.canvas.nativeCanvas.drawText(
+                                orderCount.toString(),
+                                cx,
+                                cy + 4.dp.toPx(),
+                                countPaint
+                            )
+                        }
+                    }
+                }
+            }
 
-            // Route from driver to pickup
-            drawLine(
-                color = PtOnlineGreen,
-                start = driverPos,
-                end = pickupPos,
-                strokeWidth = 4f * zoom,
-                cap = StrokeCap.Round
-            )
-            // Route from pickup to dropoff
-            drawLine(
-                color = PtPrimaryBlue,
-                start = pickupPos,
-                end = dropoffPos,
-                strokeWidth = 6f * zoom,
-                cap = StrokeCap.Round
-            )
+            // 3. Active Trip / Offer Route
+            val driverScreen = latLngToScreen(state.currentLat, state.currentLng)
+            val activeTrip = state.currentTrip ?: state.activeOffer
+            if (activeTrip != null) {
+                val pickupLat = activeTrip.pickupLat ?: (state.currentLat + 0.0038)
+                val pickupLng = activeTrip.pickupLng ?: (state.currentLng - 0.0030)
+                val dropoffLat = activeTrip.dropoffLat ?: (state.currentLat - 0.0046)
+                val dropoffLng = activeTrip.dropoffLng ?: (state.currentLng + 0.0042)
 
-            // Pickup point marker (Green)
-            drawCircle(color = Color.White, radius = 10f * zoom, center = pickupPos)
-            drawCircle(color = PtOnlineGreen, radius = 7f * zoom, center = pickupPos)
-            drawCircle(color = Color.White, radius = 3f * zoom, center = pickupPos)
+                val pickupPos = latLngToScreen(pickupLat, pickupLng)
+                val dropoffPos = latLngToScreen(dropoffLat, dropoffLng)
 
-            // Dropoff point marker (Red)
-            drawCircle(color = Color.White, radius = 10f * zoom, center = dropoffPos)
-            drawCircle(color = PtErrorRed, radius = 7f * zoom, center = dropoffPos)
-            drawCircle(color = Color.White, radius = 3f * zoom, center = dropoffPos)
+                drawLine(
+                    color = PtOnlineGreen,
+                    start = driverScreen,
+                    end = pickupPos,
+                    strokeWidth = 4.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = PtPrimaryBlue,
+                    start = pickupPos,
+                    end = dropoffPos,
+                    strokeWidth = 5.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
 
-            // Address Labels
-            routePaint.textSize = (12f * density * zoom).coerceIn(10f, 20f)
-            drawContext.canvas.nativeCanvas.drawText("ĐÓN: ${activeTrip.a}", pickupPos.x, pickupPos.y - 14f * zoom, routePaint)
-            drawContext.canvas.nativeCanvas.drawText("TRẢ: ${activeTrip.b}", dropoffPos.x, dropoffPos.y + 22f * zoom, routePaint)
-        }
+                drawCircle(color = Color.White, radius = 10.dp.toPx(), center = pickupPos)
+                drawCircle(color = PtOnlineGreen, radius = 7.dp.toPx(), center = pickupPos)
+                drawCircle(color = Color.White, radius = 3.dp.toPx(), center = pickupPos)
 
-        // 6. Center Driver Marker (matching HTML: circle cx="195" cy="400" r="30" fill="#18b6c9" opacity=".22" & r="10" stroke="#fff" width="3")
-        val driverCenter = toScreen(195f, 400f)
-        if (state.isOnline) {
+                drawCircle(color = Color.White, radius = 10.dp.toPx(), center = dropoffPos)
+                drawCircle(color = PtErrorRed, radius = 7.dp.toPx(), center = dropoffPos)
+                drawCircle(color = Color.White, radius = 3.dp.toPx(), center = dropoffPos)
+
+                routePaint.textSize = 11.sp.toPx()
+                drawContext.canvas.nativeCanvas.drawText("ĐÓN", pickupPos.x, pickupPos.y - 14.dp.toPx(), routePaint)
+                drawContext.canvas.nativeCanvas.drawText("TRẢ", dropoffPos.x, dropoffPos.y + 20.dp.toPx(), routePaint)
+            }
+
+            // 4. Driver Live GPS Marker (Blue directional navigation pin matching mockup)
+            val pinColor = if (state.isOnline) PtMapBluePin else Color(0xFF475569)
+            val animatedRadius = (18f + pulseProgress * 30f) * density.density
+            val animatedAlpha = (1f - pulseProgress) * 0.30f
             drawCircle(
-                color = Color(0xFF18B6C9).copy(alpha = 0.22f),
-                radius = pulseSize * zoom,
-                center = driverCenter
+                color = pinColor.copy(alpha = animatedAlpha),
+                radius = animatedRadius,
+                center = driverScreen
+            )
+
+            // Soft outer halo ring
+            drawCircle(
+                color = pinColor.copy(alpha = 0.20f),
+                radius = 22.dp.toPx(),
+                center = driverScreen
+            )
+
+            // Drop shadow
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.24f),
+                radius = 15.dp.toPx(),
+                center = Offset(driverScreen.x, driverScreen.y + 2.5.dp.toPx())
+            )
+
+            // White ring border + solid blue inner circle
+            drawCircle(
+                color = Color.White,
+                radius = 15.dp.toPx(),
+                center = driverScreen
+            )
+            drawCircle(
+                color = pinColor,
+                radius = 12.dp.toPx(),
+                center = driverScreen
+            )
+
+            // Crisp angled white navigation arrow inside pin
+            val arrowR = 7.dp.toPx()
+            val arrowPath = Path().apply {
+                moveTo(driverScreen.x, driverScreen.y - arrowR)
+                lineTo(driverScreen.x + arrowR * 0.78f, driverScreen.y + arrowR * 0.80f)
+                lineTo(driverScreen.x, driverScreen.y + arrowR * 0.36f)
+                lineTo(driverScreen.x - arrowR * 0.78f, driverScreen.y + arrowR * 0.80f)
+                close()
+            }
+            rotate(degrees = 32f, pivot = driverScreen) {
+                drawPath(path = arrowPath, color = Color.White)
+            }
+        }
+
+        // Subtle OSM Attribution
+        Surface(
+            color = Color.White.copy(alpha = 0.78f),
+            shape = RoundedCornerShape(4.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 8.dp, bottom = 2.dp)
+        ) {
+            Text(
+                text = "© OpenStreetMap",
+                fontSize = 9.sp,
+                color = Color(0xFF475467),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
-        drawCircle(
-            color = Color(0xFF18B6C9),
-            radius = 12f * zoom,
-            center = driverCenter
-        )
-        drawCircle(
-            color = Color.White,
-            radius = 12f * zoom,
-            center = driverCenter,
-            style = Stroke(width = 3.5f * zoom)
-        )
     }
 }
