@@ -53,7 +53,11 @@ fun AuthRootScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(PtBackground)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(Color.White, Color.White, PtPrimaryBlueSoft.copy(alpha = 0.72f))
+                )
+            )
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         Column(
@@ -66,31 +70,52 @@ fun AuthRootScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // App Logo & Brand Header
+            // App Logo & Brand Header (blends seamlessly on pure white matching ic_ptship_logo.png)
             Surface(
                 modifier = Modifier
-                    .size(88.dp)
+                    .size(96.dp)
                     .clip(CircleShape),
                 shape = CircleShape,
-                color = PtPrimaryBlueSoft,
-                border = BorderStroke(2.dp, PtPrimaryBlue.copy(alpha = 0.3f))
+                color = Color.White,
+                shadowElevation = 6.dp,
+                border = BorderStroke(
+                    2.5.dp,
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        colors = listOf(PtPrimaryBlue, PtLogoOrange, PtLogoAmber)
+                    )
+                )
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_ptship_logo),
                         contentDescription = "Logo PTship",
-                        modifier = Modifier.size(64.dp)
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "PTship Tài xế",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = PtTextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "PT",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = PtPrimaryBlue,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "ship",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = PtLogoOrange,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = " Tài xế",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = PtTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 Text(
                     text = "Nền tảng đối tác vận chuyển chuyên nghiệp",
                     style = MaterialTheme.typography.bodyMedium,
@@ -187,7 +212,7 @@ private fun LoginCard(
 
             OutlinedTextField(
                 value = phone,
-                onValueChange = { phone = it },
+                onValueChange = { phone = it.filter { ch -> ch.isDigit() }.take(11) },
                 label = { Text("Số điện thoại") },
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Phone,
@@ -200,7 +225,7 @@ private fun LoginCard(
 
             OutlinedTextField(
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = { password = it.trim() },
                 label = { Text("Mật khẩu") },
                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -381,7 +406,7 @@ private fun RegisterCard(
 
             OutlinedTextField(
                 value = phone,
-                onValueChange = { phone = it },
+                onValueChange = { phone = it.filter { ch -> ch.isDigit() }.take(11) },
                 label = { Text("Số điện thoại (10 số)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 singleLine = true,
@@ -391,7 +416,7 @@ private fun RegisterCard(
 
             OutlinedTextField(
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = { password = it.trim() },
                 label = { Text("Mật khẩu (tối thiểu 6 ký tự)") },
                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {

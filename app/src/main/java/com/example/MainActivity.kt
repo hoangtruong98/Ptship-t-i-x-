@@ -255,126 +255,132 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                androidx.compose.runtime.key(state.isAuthenticated) {
-                    if (!state.isAuthenticated) {
-                        if (state.authScreen != com.example.ptship.model.AuthScreenType.LOGIN) {
-                            BackHandler {
-                                vm.setAuthScreen(com.example.ptship.model.AuthScreenType.LOGIN)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    androidx.compose.runtime.key(state.isAuthenticated) {
+                        if (!state.isAuthenticated) {
+                            if (state.authScreen != com.example.ptship.model.AuthScreenType.LOGIN) {
+                                BackHandler {
+                                    vm.setAuthScreen(com.example.ptship.model.AuthScreenType.LOGIN)
+                                }
                             }
-                        }
-                        AuthRootScreen(
-                            state = state,
-                            onLogin = vm::login,
-                            onRegister = vm::register,
-                            onCheckApproval = vm::checkApprovalStatus,
-                            onSwitchAuthScreen = vm::setAuthScreen
-                        )
-                    } else {
-                        if (state.currentScreen != ScreenDestination.HOME) {
-                            BackHandler {
-                                vm.navigateBack()
+                            AuthRootScreen(
+                                state = state,
+                                onLogin = vm::login,
+                                onRegister = vm::register,
+                                onCheckApproval = vm::checkApprovalStatus,
+                                onSwitchAuthScreen = vm::setAuthScreen
+                            )
+                        } else {
+                            if (state.currentScreen != ScreenDestination.HOME) {
+                                BackHandler {
+                                    vm.navigateBack()
+                                }
                             }
-                        }
 
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            androidx.compose.runtime.key(state.currentScreen) {
-                                when (state.currentScreen) {
-                            ScreenDestination.HOME -> HomeMapScreen(
-                                state = state,
-                                onPanMap = vm::panMap,
-                                onPinchZoom = vm::pinchZoom,
-                                onZoomIn = vm::zoomIn,
-                                onZoomOut = vm::zoomOut,
-                                onRecenter = {
-                                    vm.recenterMap()
-                                    requestLocationPermissionOrRefresh()
-                                },
-                                onRequestLocationRefresh = { requestLocationPermissionOrRefresh() },
-                                onToggleOnline = vm::toggleOnline,
-                                onSelectVehicleType = vm::setVehicleType,
-                                onSetPickupRadius = vm::setPickupRadius,
-                                onToggleAutoAccept = vm::toggleAutoAccept,
-                                onToggleBiker = vm::toggleBiker,
-                                onToggleDelivery2h = vm::toggleDelivery2h,
-                                onToggleWalletEye = vm::toggleWalletEye,
-                                onNavigate = vm::navigateTo,
-                                onAcceptOffer = vm::acceptOffer,
-                                onRejectOffer = vm::rejectOffer,
-                                onCompleteTrip = vm::completeTrip,
-                                onCancelTrip = vm::cancelTrip
-                            )
-                            ScreenDestination.PROFILE -> ProfileScreen(
-                                state = state,
-                                onBack = vm::navigateBack,
-                                onNavigate = vm::navigateTo
-                            )
-                            ScreenDestination.INFO -> DriverInfoScreen(
-                                state = state,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.WALLET -> WalletScreen(
-                                state = state,
-                                onDeposit = vm::deposit,
-                                onWithdraw = vm::withdraw,
-                                onUpdateLinkedBank = vm::updateLinkedBank,
-                                onToggleAutoDeposit = vm::toggleAutoDepositWithdraw,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.NOTIF -> NotificationsScreen(
-                                state = state,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.CREATE -> CreateRideScreen(
-                                state = state,
-                                onCreateRide = vm::createManualRide,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.FAV -> FavoriteDestinationsScreen(
-                                state = state,
-                                onAddFavorite = vm::addFavorite,
-                                onDeleteFavorite = vm::deleteFavorite,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.TRIPS -> TripHistoryScreen(
-                                state = state,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.SETTINGS -> SettingsScreen(
-                                state = state,
-                                onToggleSound = vm::toggleSound,
-                                onSelectVehicleType = vm::setVehicleType,
-                                onSetPickupRadius = vm::setPickupRadius,
-                                onToggleAutoAccept = vm::toggleAutoAccept,
-                                onToggleBiker = vm::toggleBiker,
-                                onToggleDelivery2h = vm::toggleDelivery2h,
-                                onLogout = vm::logout,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.PERF -> PerformanceScreen(
-                                state = state,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.INC -> IncomeAndExpensesScreen(
-                                state = state,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.VEH -> VehiclesScreen(
-                                state = state,
-                                onApproveVehicle = vm::approveVehicle,
-                                onAddVehicle = vm::addVehicle,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.INSUR -> InsuranceScreen(
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.MAPC -> MapContributionScreen(
-                                state = state,
-                                onSubmit = vm::submitMapContribution,
-                                onBack = vm::navigateBack
-                            )
-                            ScreenDestination.SOS -> SosScreen(
-                                onBack = vm::navigateBack
-                            )
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                androidx.compose.runtime.key(state.currentScreen) {
+                                    when (state.currentScreen) {
+                                ScreenDestination.HOME -> HomeMapScreen(
+                                    state = state,
+                                    onPanMap = vm::panMap,
+                                    onPinchZoom = vm::pinchZoom,
+                                    onZoomIn = vm::zoomIn,
+                                    onZoomOut = vm::zoomOut,
+                                    onRecenter = {
+                                        vm.recenterMap()
+                                        requestLocationPermissionOrRefresh()
+                                    },
+                                    onRequestLocationRefresh = { requestLocationPermissionOrRefresh() },
+                                    onToggleOnline = vm::toggleOnline,
+                                    onSelectVehicleType = vm::setVehicleType,
+                                    onSetPickupRadius = vm::setPickupRadius,
+                                    onToggleAutoAccept = vm::toggleAutoAccept,
+                                    onToggleBiker = vm::toggleBiker,
+                                    onToggleDelivery2h = vm::toggleDelivery2h,
+                                    onToggleWalletEye = vm::toggleWalletEye,
+                                    onNavigate = vm::navigateTo,
+                                    onAcceptOffer = vm::acceptOffer,
+                                    onRejectOffer = vm::rejectOffer,
+                                    onArrivedPickup = vm::markArrivedPickup,
+                                    onPickedUp = vm::markPickedUp,
+                                    onOpenCompleteSummary = vm::openCompleteSummary,
+                                    onDismissCompleteSummary = vm::dismissCompleteSummary,
+                                    onCompleteTrip = vm::completeTrip,
+                                    onCancelTrip = vm::cancelTrip
+                                )
+                                ScreenDestination.PROFILE -> ProfileScreen(
+                                    state = state,
+                                    onBack = vm::navigateBack,
+                                    onNavigate = vm::navigateTo
+                                )
+                                ScreenDestination.INFO -> DriverInfoScreen(
+                                    state = state,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.WALLET -> WalletScreen(
+                                    state = state,
+                                    onDeposit = vm::deposit,
+                                    onWithdraw = vm::withdraw,
+                                    onUpdateLinkedBank = vm::updateLinkedBank,
+                                    onToggleAutoDeposit = vm::toggleAutoDepositWithdraw,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.NOTIF -> NotificationsScreen(
+                                    state = state,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.CREATE -> CreateRideScreen(
+                                    state = state,
+                                    onCreateRide = vm::createManualRide,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.FAV -> FavoriteDestinationsScreen(
+                                    state = state,
+                                    onAddFavorite = vm::addFavorite,
+                                    onDeleteFavorite = vm::deleteFavorite,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.TRIPS -> TripHistoryScreen(
+                                    state = state,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.SETTINGS -> SettingsScreen(
+                                    state = state,
+                                    onToggleSound = vm::toggleSound,
+                                    onSelectVehicleType = vm::setVehicleType,
+                                    onSetPickupRadius = vm::setPickupRadius,
+                                    onToggleAutoAccept = vm::toggleAutoAccept,
+                                    onToggleBiker = vm::toggleBiker,
+                                    onToggleDelivery2h = vm::toggleDelivery2h,
+                                    onLogout = vm::logout,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.PERF -> PerformanceScreen(
+                                    state = state,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.INC -> IncomeAndExpensesScreen(
+                                    state = state,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.VEH -> VehiclesScreen(
+                                    state = state,
+                                    onApproveVehicle = vm::approveVehicle,
+                                    onAddVehicle = vm::addVehicle,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.INSUR -> InsuranceScreen(
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.MAPC -> MapContributionScreen(
+                                    state = state,
+                                    onSubmit = vm::submitMapContribution,
+                                    onBack = vm::navigateBack
+                                )
+                                ScreenDestination.SOS -> SosScreen(
+                                    onBack = vm::navigateBack
+                                )
+                                    }
                                 }
                             }
                         }

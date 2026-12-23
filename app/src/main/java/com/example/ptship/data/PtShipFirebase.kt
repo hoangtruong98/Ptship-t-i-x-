@@ -7,6 +7,7 @@ import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 
+// Cấu hình Firebase dùng chung cho App Khách hàng, App Tài xế & App Cửa hàng
 object PtShipFirebase {
     private const val TAG = "PtShipFirebase"
     const val APP_NAME = "ptship_shared"

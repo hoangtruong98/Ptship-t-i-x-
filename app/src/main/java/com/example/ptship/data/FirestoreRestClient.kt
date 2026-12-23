@@ -662,6 +662,103 @@ object FirestoreRestClient {
             }
         }
 
+    suspend fun fetchOpenProvinceOrders(provinceId: String): Result<List<Pair<String, JSONObject>>> =
+        withContext(Dispatchers.IO) {
+            try {
+                if (provinceId.isBlank()) return@withContext Result.success(emptyList())
+                val filters = JSONArray()
+                    .put(
+                        JSONObject().put(
+                            "fieldFilter",
+                            JSONObject()
+                                .put("field", JSONObject().put("fieldPath", "provinceId"))
+                                .put("op", "EQUAL")
+                                .put("value", strField(provinceId))
+                        )
+                    )
+                    .put(
+                        JSONObject().put(
+                            "fieldFilter",
+                            JSONObject()
+                                .put("field", JSONObject().put("fieldPath", "driverId"))
+                                .put("op", "EQUAL")
+                                .put("value", strField(""))
+                        )
+                    )
+                val queryJson = JSONObject().put(
+                    "structuredQuery",
+                    JSONObject()
+                        .put("from", JSONArray().put(JSONObject().put("collectionId", "orders")))
+                        .put(
+                            "where",
+                            JSONObject().put(
+                                "compositeFilter",
+                                JSONObject()
+                                    .put("op", "AND")
+                                    .put("filters", filters)
+                            )
+                        )
+                        .put("limit", 30)
+                ).toString()
+
+                val (code, raw) = executeWith403Recovery(
+                    method = "POST",
+                    url = "$BASE_URL/documents:runQuery?key=$API_KEY",
+                    jsonBody = queryJson
+                )
+                if (code !in 200..299) {
+                    return@withContext Result.failure(RuntimeException(parseErrorSummary(code, raw)))
+                }
+                val arr = JSONArray(raw.ifEmpty { "[]" })
+                val docs = mutableListOf<Pair<String, JSONObject>>()
+                for (i in 0 until arr.length()) {
+                    val doc = arr.optJSONObject(i)?.optJSONObject("document") ?: continue
+                    val docId = extractDocId(doc.optString("name"))
+                    val fields = doc.optJSONObject("fields") ?: JSONObject()
+                    docs.add(docId to fields)
+                }
+                Result.success(docs)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    suspend fun acceptOrderRest(
+        orderId: String,
+        driverId: String,
+        driverName: String,
+        driverRate: Long,
+        amount: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val commission = (amount * driverRate) / 100L
+            val fields = JSONObject()
+                .put("driverId", strField(driverId))
+                .put("driverName", strField(driverName))
+                .put("commissionRate", intField(driverRate))
+                .put("commissionAmount", intField(commission))
+                .put("driverNet", intField((amount - commission).coerceAtLeast(0L)))
+                .put("status", strField("going"))
+                .put("updatedAt", tsField(isoNow()))
+            val url = "$BASE_URL/documents/orders/$orderId" +
+                "?updateMask.fieldPaths=driverId" +
+                "&updateMask.fieldPaths=driverName" +
+                "&updateMask.fieldPaths=commissionRate" +
+                "&updateMask.fieldPaths=commissionAmount" +
+                "&updateMask.fieldPaths=driverNet" +
+                "&updateMask.fieldPaths=status" +
+                "&updateMask.fieldPaths=updatedAt&key=$API_KEY"
+            val (code, _) = executeWith403Recovery(
+                method = "PATCH",
+                url = url,
+                jsonBody = JSONObject().put("fields", fields).toString()
+            )
+            code in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun updateOrderStatus(orderId: String, status: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val fields = JSONObject()
@@ -827,8 +924,14 @@ object FirestoreRestClient {
                 val fields = doc.optJSONObject("fields") ?: continue
                 val status = (readString(fields, "status") ?: "").lowercase(Locale.ROOT)
                 if (status == "cancelled" || status == "rejected") continue
-                val lat = readDouble(fields, "pickupLat") ?: readDouble(fields, "lat") ?: continue
-                val lng = readDouble(fields, "pickupLng") ?: readDouble(fields, "lng") ?: continue
+                val lat = readDouble(fields, "pickupLat")
+                    ?: readDouble(fields, "storeLat")
+                    ?: readDouble(fields, "lat")
+                    ?: continue
+                val lng = readDouble(fields, "pickupLng")
+                    ?: readDouble(fields, "storeLng")
+                    ?: readDouble(fields, "lng")
+                    ?: continue
                 if (lat == 0.0 && lng == 0.0) continue
                 val key = com.example.ptship.model.demandCellKey(lat, lng)
                 counts[key] = (counts[key] ?: 0) + 1
@@ -847,32 +950,80 @@ object FirestoreRestClient {
         provinceNameResolver: (String) -> String
     ): TripOffer {
         val code = readString(fields, "code") ?: ("ORD-" + docId.takeLast(4))
-        val amt = readLong(fields, "amount") ?: 50000L
+        val amt = readLong(fields, "amount")
+            ?: readLong(fields, "shippingFee")
+            ?: readLong(fields, "deliveryFee")
+            ?: readLong(fields, "total")
+            ?: 50000L
         val customComm = readLong(fields, "commissionAmount")
         val customNet = readLong(fields, "driverNet")
         val mult = (readDouble(fields, "multiplier") ?: 1.0).toFloat()
         val provinceId = readString(fields, "provinceId") ?: account.provinceId
         val zoneName = readString(fields, "zoneName") ?: account.zoneName
-        val pickup = readString(fields, "pickupAddress")
+        val storeName = readString(fields, "storeName")
+            ?: readString(fields, "shopName")
+            ?: readString(fields, "merchantName")
+            ?: ""
+        val rawPickup = readString(fields, "pickupAddress")
             ?: readString(fields, "pickup")
+            ?: readString(fields, "storeAddress")
+            ?: readString(fields, "shopAddress")
+            ?: readString(fields, "merchantAddress")
             ?: zoneName
+        val pickup = if (storeName.isNotEmpty() && !rawPickup.contains(storeName, ignoreCase = true)) {
+            "$storeName — $rawPickup"
+        } else {
+            rawPickup
+        }
         val dropoff = readString(fields, "dropoffAddress")
             ?: readString(fields, "dropoff")
+            ?: readString(fields, "deliveryAddress")
+            ?: readString(fields, "customerAddress")
             ?: "Điểm đến khách hàng (${provinceNameResolver(provinceId)})"
         val vtStr = (readString(fields, "vehicleType") ?: defaultVehicleType.code).lowercase(Locale.ROOT)
         val rawService = (readString(fields, "serviceType") ?: vtStr).lowercase(Locale.ROOT)
         val vt = if (vtStr == "car") VehicleType.CAR else VehicleType.BIKE
         val serviceType = when {
-            rawService.contains("delivery") || rawService.contains("express") || rawService.contains("2h") || rawService.contains("ship") -> "delivery_2h"
+            storeName.isNotEmpty() ||
+                rawService.contains("delivery") ||
+                rawService.contains("express") ||
+                rawService.contains("2h") ||
+                rawService.contains("ship") ||
+                rawService.contains("food") ||
+                rawService.contains("store") ||
+                rawService.contains("shop") ||
+                rawService.contains("merchant") ||
+                rawService.contains("mart") ||
+                rawService.contains("grocery") -> "delivery_2h"
             vt == VehicleType.CAR -> "car"
             else -> "bike"
         }
-        val pickupLat = readDouble(fields, "pickupLat") ?: readDouble(fields, "lat")
-        val pickupLng = readDouble(fields, "pickupLng") ?: readDouble(fields, "lng")
-        val dropoffLat = readDouble(fields, "dropoffLat")
-        val dropoffLng = readDouble(fields, "dropoffLng")
+        val pickupLat = readDouble(fields, "pickupLat")
+            ?: readDouble(fields, "storeLat")
+            ?: readDouble(fields, "lat")
+        val pickupLng = readDouble(fields, "pickupLng")
+            ?: readDouble(fields, "storeLng")
+            ?: readDouble(fields, "lng")
+        val dropoffLat = readDouble(fields, "dropoffLat") ?: readDouble(fields, "customerLat")
+        val dropoffLng = readDouble(fields, "dropoffLng") ?: readDouble(fields, "customerLng")
         val dId = readString(fields, "driverId") ?: account.id
         val dName = readString(fields, "driverName") ?: account.name
+        val discountAmount = (readLong(fields, "discountAmount")
+            ?: readLong(fields, "discount")
+            ?: readLong(fields, "voucherAmount")
+            ?: readLong(fields, "promoDiscount")
+            ?: readLong(fields, "couponDiscount")
+            ?: readLong(fields, "promoAmount")
+            ?: 0L).coerceAtLeast(0L)
+        val promoCode = readString(fields, "promoCode")
+            ?: readString(fields, "voucherCode")
+            ?: readString(fields, "couponCode")
+            ?: readString(fields, "discountCode")
+            ?: ""
+        val tripDistanceMeters = readLong(fields, "tripDistanceMeters")?.toInt()
+            ?: readLong(fields, "distanceMeters")?.toInt()
+            ?: readDouble(fields, "distanceKm")?.let { (it * 1000.0).toInt() }
+            ?: readDouble(fields, "distance")?.let { if (it in 0.05..500.0) (it * 1000.0).toInt() else it.toInt() }
 
         return TripOffer(
             id = docId.hashCode(),
@@ -893,7 +1044,11 @@ object FirestoreRestClient {
             pickupLat = pickupLat,
             pickupLng = pickupLng,
             dropoffLat = dropoffLat,
-            dropoffLng = dropoffLng
+            dropoffLng = dropoffLng,
+            tripDistanceMeters = tripDistanceMeters?.takeIf { it > 0 },
+            discountAmount = discountAmount,
+            promoCode = promoCode,
+            storeName = storeName
         )
     }
 }

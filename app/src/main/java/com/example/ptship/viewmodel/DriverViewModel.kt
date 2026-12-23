@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ptship.data.FirestoreRestClient
 import com.example.ptship.data.PtShipFirebase
+import com.example.ptship.data.PtshipOrderBridge
 import com.example.ptship.model.*
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -21,6 +22,15 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val OFFER_ACTIVE_STATUSES = setOf(
+    "going",
+    "pending",
+    "assigned",
+    "ready",
+    "confirmed",
+    "waiting_driver"
+)
 
 class DriverViewModel : ViewModel() {
 
@@ -43,6 +53,7 @@ class DriverViewModel : ViewModel() {
         get() = injectedDb
 
     private var ordersListener: ListenerRegistration? = null
+    private var openOrdersListener: ListenerRegistration? = null
     private var approvalListener: ListenerRegistration? = null
     private var demandListener: ListenerRegistration? = null
 
@@ -251,7 +262,11 @@ class DriverViewModel : ViewModel() {
     private fun deliverMatchedOffer(offer: TripOffer, s: DriverUiState) {
         val (allowed, distMeters) = shouldAcceptOfferByPreferences(offer, s)
         if (!allowed) return
-        val enrichedOffer = offer.copy(distanceToCustomerMeters = distMeters)
+        val tripDist = offer.resolvedTripDistanceMeters()
+        val enrichedOffer = offer.copy(
+            distanceToCustomerMeters = distMeters,
+            tripDistanceMeters = tripDist
+        )
         if (s.effectiveAutoAcceptEnabled) {
             val reasonTag = if (s.isAutoAcceptForced) " (tỷ lệ ${s.acceptanceRatePercent}% < 67%)" else ""
             val notif = DriverNotificationItem(
@@ -277,6 +292,7 @@ class DriverViewModel : ViewModel() {
 
     private fun startRealtimeOrdersListener(account: DriverAccount) {
         ordersListener?.remove()
+        openOrdersListener?.remove()
         ordersPollJob?.cancel()
         ordersWatchdogJob?.cancel()
         val matchIds = (listOf(account.id, account.dataId) + phoneVariants(account.phone))
@@ -321,11 +337,15 @@ class DriverViewModel : ViewModel() {
                 var s = _uiState.value
                 val docMap = snapshot.documents.associateBy { it.id }
 
-                val activeOfferId = s.activeOffer?.firestoreOrderId
+                val activeOffer = s.activeOffer
+                val activeOfferId = activeOffer?.firestoreOrderId
                 if (!activeOfferId.isNullOrEmpty()) {
                     val offerDoc = docMap[activeOfferId]
                     val remoteStatus = offerDoc?.let { safeFieldString(it, "status") }
-                    if (offerDoc == null || (remoteStatus != null && remoteStatus != "going" && remoteStatus != "pending" && remoteStatus != "assigned")) {
+                    val isAssignedToMe = activeOffer.driverId in matchIds
+                    if ((offerDoc == null && isAssignedToMe) ||
+                        (remoteStatus != null && remoteStatus !in OFFER_ACTIVE_STATUSES)
+                    ) {
                         s = s.copy(activeOffer = null)
                     }
                 }
@@ -341,6 +361,8 @@ class DriverViewModel : ViewModel() {
                         )
                         s = s.copy(
                             currentTrip = null,
+                            currentTripStage = TripStage.GOING_TO_PICKUP,
+                            pendingCompleteTrip = null,
                             rejectedOrderIds = s.rejectedOrderIds + currentTripId,
                             notifications = listOf(notif) + s.notifications
                         )
@@ -352,38 +374,96 @@ class DriverViewModel : ViewModel() {
                 if (!snapshot.isEmpty && s.currentTrip == null && s.activeOffer == null) {
                     for (doc in snapshot.documents) {
                         val status = safeFieldString(doc, "status") ?: "going"
-                        if (status == "going" || status == "pending" || status == "assigned") {
+                        if (status == "going" || status == "pending" || status == "assigned" || status == "ready" || status == "confirmed" || status == "waiting_driver") {
                             val docId = doc.id
                             if (docId in s.rejectedOrderIds) continue
                             if (s.tripHistory.any { it.firestoreOrderId == docId }) continue
 
                             val code = safeFieldString(doc, "code") ?: ("ORD-" + docId.takeLast(4))
-                            val amt = doc.getLong("amount") ?: doc.getDouble("amount")?.toLong() ?: 50000L
+                            val amt = doc.getLong("amount")
+                                ?: doc.getDouble("amount")?.toLong()
+                                ?: doc.getLong("shippingFee")
+                                ?: doc.getDouble("shippingFee")?.toLong()
+                                ?: doc.getLong("deliveryFee")
+                                ?: doc.getDouble("deliveryFee")?.toLong()
+                                ?: doc.getLong("total")
+                                ?: doc.getDouble("total")?.toLong()
+                                ?: 50000L
                             val customComm = doc.getLong("commissionAmount") ?: doc.getDouble("commissionAmount")?.toLong()
                             val customNet = doc.getLong("driverNet") ?: doc.getDouble("driverNet")?.toLong()
                             val mult = doc.getDouble("multiplier")?.toFloat() ?: 1.0f
                             val provinceId = safeFieldString(doc, "provinceId") ?: account.provinceId
                             val zoneName = safeFieldString(doc, "zoneName") ?: account.zoneName
-                            val pickup = safeFieldString(doc, "pickupAddress")
+                            val storeName = safeFieldString(doc, "storeName")
+                                ?: safeFieldString(doc, "shopName")
+                                ?: safeFieldString(doc, "merchantName")
+                                ?: ""
+                            val rawPickup = safeFieldString(doc, "pickupAddress")
                                 ?: safeFieldString(doc, "pickup")
+                                ?: safeFieldString(doc, "storeAddress")
+                                ?: safeFieldString(doc, "shopAddress")
+                                ?: safeFieldString(doc, "merchantAddress")
                                 ?: zoneName
+                            val pickup = if (storeName.isNotEmpty() && !rawPickup.contains(storeName, ignoreCase = true)) {
+                                "$storeName — $rawPickup"
+                            } else {
+                                rawPickup
+                            }
                             val dropoff = safeFieldString(doc, "dropoffAddress")
                                 ?: safeFieldString(doc, "dropoff")
+                                ?: safeFieldString(doc, "deliveryAddress")
+                                ?: safeFieldString(doc, "customerAddress")
                                 ?: "Điểm đến khách hàng (${provinceDisplayName(provinceId)})"
                             val vtStr = (safeFieldString(doc, "vehicleType") ?: s.selectedVehicleType.code).lowercase(Locale.ROOT)
                             val rawService = (safeFieldString(doc, "serviceType") ?: vtStr).lowercase(Locale.ROOT)
                             val vt = if (vtStr == "car") VehicleType.CAR else VehicleType.BIKE
                             val serviceType = when {
-                                rawService.contains("delivery") || rawService.contains("express") || rawService.contains("2h") || rawService.contains("ship") -> "delivery_2h"
+                                storeName.isNotEmpty() ||
+                                    rawService.contains("delivery") ||
+                                    rawService.contains("express") ||
+                                    rawService.contains("2h") ||
+                                    rawService.contains("ship") ||
+                                    rawService.contains("food") ||
+                                    rawService.contains("store") ||
+                                    rawService.contains("shop") ||
+                                    rawService.contains("merchant") ||
+                                    rawService.contains("mart") ||
+                                    rawService.contains("grocery") -> "delivery_2h"
                                 vt == VehicleType.CAR -> "car"
                                 else -> "bike"
                             }
-                            val pickupLat = doc.getDouble("pickupLat") ?: doc.getDouble("lat")
-                            val pickupLng = doc.getDouble("pickupLng") ?: doc.getDouble("lng")
-                            val dropoffLat = doc.getDouble("dropoffLat")
-                            val dropoffLng = doc.getDouble("dropoffLng")
+                            val pickupLat = doc.getDouble("pickupLat")
+                                ?: doc.getDouble("storeLat")
+                                ?: doc.getDouble("lat")
+                            val pickupLng = doc.getDouble("pickupLng")
+                                ?: doc.getDouble("storeLng")
+                                ?: doc.getDouble("lng")
+                            val dropoffLat = doc.getDouble("dropoffLat") ?: doc.getDouble("customerLat")
+                            val dropoffLng = doc.getDouble("dropoffLng") ?: doc.getDouble("customerLng")
                             val dId = safeFieldString(doc, "driverId") ?: account.id
                             val dName = safeFieldString(doc, "driverName") ?: account.name
+                            val discountAmount = (doc.getLong("discountAmount")
+                                ?: doc.getDouble("discountAmount")?.toLong()
+                                ?: doc.getLong("discount")
+                                ?: doc.getDouble("discount")?.toLong()
+                                ?: doc.getLong("voucherAmount")
+                                ?: doc.getDouble("voucherAmount")?.toLong()
+                                ?: doc.getLong("promoDiscount")
+                                ?: doc.getDouble("promoDiscount")?.toLong()
+                                ?: doc.getLong("couponDiscount")
+                                ?: doc.getDouble("couponDiscount")?.toLong()
+                                ?: doc.getLong("promoAmount")
+                                ?: doc.getDouble("promoAmount")?.toLong()
+                                ?: 0L).coerceAtLeast(0L)
+                            val promoCode = safeFieldString(doc, "promoCode")
+                                ?: safeFieldString(doc, "voucherCode")
+                                ?: safeFieldString(doc, "couponCode")
+                                ?: safeFieldString(doc, "discountCode")
+                                ?: ""
+                            val tripDistMeters = doc.getLong("tripDistanceMeters")?.toInt()
+                                ?: doc.getLong("distanceMeters")?.toInt()
+                                ?: doc.getDouble("distanceKm")?.let { (it * 1000.0).toInt() }
+                                ?: doc.getDouble("distance")?.let { if (it in 0.05..500.0) (it * 1000.0).toInt() else it.toInt() }
 
                             val offer = TripOffer(
                                 id = docId.hashCode(),
@@ -404,7 +484,11 @@ class DriverViewModel : ViewModel() {
                                 pickupLat = pickupLat,
                                 pickupLng = pickupLng,
                                 dropoffLat = dropoffLat,
-                                dropoffLng = dropoffLng
+                                dropoffLng = dropoffLng,
+                                tripDistanceMeters = tripDistMeters?.takeIf { it > 0 },
+                                discountAmount = discountAmount,
+                                promoCode = promoCode,
+                                storeName = storeName
                             )
                             val (allowed, _) = shouldAcceptOfferByPreferences(offer, _uiState.value)
                             if (allowed) {
@@ -415,6 +499,135 @@ class DriverViewModel : ViewModel() {
                     }
                 }
             }
+
+        // Nghe thêm các đơn chờ nhận trong tỉnh (driverId == "") từ App Khách hàng / App Cửa hàng
+        if (account.provinceId.isNotBlank()) {
+            openOrdersListener = PtshipOrderBridge.listenOpenOrders(db, account.provinceId) { openOrders ->
+                val s = _uiState.value
+                if (!s.isAuthenticated || !s.isOnline) return@listenOpenOrders
+                if (s.currentTrip != null || s.activeOffer != null) return@listenOpenOrders
+                for (data in openOrders) {
+                    val docId = data["id"] as? String ?: continue
+                    if (docId in s.rejectedOrderIds) continue
+                    if (s.tripHistory.any { it.firestoreOrderId == docId }) continue
+                    val offer = parseTripOfferFromMap(docId, data, account, s)
+                    val (allowed, _) = shouldAcceptOfferByPreferences(offer, _uiState.value)
+                    if (allowed) {
+                        deliverMatchedOffer(offer, _uiState.value)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseTripOfferFromMap(
+        docId: String,
+        data: Map<String, Any>,
+        account: DriverAccount,
+        s: DriverUiState
+    ): TripOffer {
+        fun str(key: String): String? = (data[key] as? String)?.takeIf { it.isNotBlank() }
+        fun numLong(key: String): Long? = (data[key] as? Number)?.toLong()
+        fun numDouble(key: String): Double? = (data[key] as? Number)?.toDouble()
+
+        val code = str("code") ?: ("ORD-" + docId.takeLast(4))
+        val amt = numLong("amount")
+            ?: numLong("shippingFee")
+            ?: numLong("deliveryFee")
+            ?: numLong("total")
+            ?: 50000L
+        val customComm = numLong("commissionAmount")
+        val customNet = numLong("driverNet")
+        val mult = (numDouble("multiplier") ?: 1.0).toFloat()
+        val provinceId = str("provinceId") ?: account.provinceId
+        val zoneName = str("zoneName") ?: account.zoneName
+        val storeName = str("storeName")
+            ?: str("shopName")
+            ?: str("merchantName")
+            ?: ""
+        val rawPickup = str("pickupAddress")
+            ?: str("pickup")
+            ?: str("storeAddress")
+            ?: str("shopAddress")
+            ?: str("merchantAddress")
+            ?: zoneName
+        val pickup = if (storeName.isNotEmpty() && !rawPickup.contains(storeName, ignoreCase = true)) {
+            "$storeName — $rawPickup"
+        } else {
+            rawPickup
+        }
+        val dropoff = str("dropoffAddress")
+            ?: str("dropoff")
+            ?: str("deliveryAddress")
+            ?: str("customerAddress")
+            ?: "Điểm đến khách hàng (${provinceDisplayName(provinceId)})"
+        val vtStr = (str("vehicleType") ?: s.selectedVehicleType.code).lowercase(Locale.ROOT)
+        val rawService = (str("serviceType") ?: vtStr).lowercase(Locale.ROOT)
+        val vt = if (vtStr == "car") VehicleType.CAR else VehicleType.BIKE
+        val serviceType = when {
+            storeName.isNotEmpty() ||
+                rawService.contains("delivery") ||
+                rawService.contains("express") ||
+                rawService.contains("2h") ||
+                rawService.contains("ship") ||
+                rawService.contains("food") ||
+                rawService.contains("store") ||
+                rawService.contains("shop") ||
+                rawService.contains("merchant") ||
+                rawService.contains("mart") ||
+                rawService.contains("grocery") -> "delivery_2h"
+            vt == VehicleType.CAR -> "car"
+            else -> "bike"
+        }
+        val pickupLat = numDouble("pickupLat") ?: numDouble("storeLat") ?: numDouble("lat")
+        val pickupLng = numDouble("pickupLng") ?: numDouble("storeLng") ?: numDouble("lng")
+        val dropoffLat = numDouble("dropoffLat") ?: numDouble("customerLat")
+        val dropoffLng = numDouble("dropoffLng") ?: numDouble("customerLng")
+        val dId = str("driverId").orEmpty()
+        val dName = str("driverName").orEmpty()
+        val discountAmount = (numLong("discountAmount")
+            ?: numLong("discount")
+            ?: numLong("voucherAmount")
+            ?: numLong("promoDiscount")
+            ?: numLong("couponDiscount")
+            ?: numLong("promoAmount")
+            ?: 0L).coerceAtLeast(0L)
+        val promoCode = str("promoCode")
+            ?: str("voucherCode")
+            ?: str("couponCode")
+            ?: str("discountCode")
+            ?: ""
+        val tripDistMeters = numLong("tripDistanceMeters")?.toInt()
+            ?: numLong("distanceMeters")?.toInt()
+            ?: numDouble("distanceKm")?.let { (it * 1000.0).toInt() }
+            ?: numDouble("distance")?.let { if (it in 0.05..500.0) (it * 1000.0).toInt() else it.toInt() }
+
+        return TripOffer(
+            id = docId.hashCode(),
+            vt = vt,
+            a = pickup,
+            b = dropoff,
+            mult = mult,
+            amt = amt,
+            firestoreOrderId = docId,
+            code = code,
+            driverId = dId,
+            driverName = dName,
+            provinceId = provinceId,
+            zoneName = zoneName,
+            customCommission = customComm,
+            customDriverNet = customNet,
+            serviceType = serviceType,
+            pickupLat = pickupLat,
+            pickupLng = pickupLng,
+            dropoffLat = dropoffLat,
+            dropoffLng = dropoffLng,
+            tripDistanceMeters = tripDistMeters?.takeIf { it > 0 },
+            discountAmount = discountAmount,
+            promoCode = promoCode,
+            storeName = storeName
+        )
     }
 
     private fun startOrdersRestPolling(account: DriverAccount, matchIds: List<String>) {
@@ -422,9 +635,12 @@ class DriverViewModel : ViewModel() {
         ordersPollJob = viewModelScope.launch {
             while (isActive && _uiState.value.isAuthenticated && _uiState.value.isOnline) {
                 val res = FirestoreRestClient.fetchDriverOrders(matchIds)
-                if (res.isSuccess) {
+                val openRes = FirestoreRestClient.fetchOpenProvinceOrders(account.provinceId)
+                if (res.isSuccess || openRes.isSuccess) {
                     _uiState.value = _uiState.value.copy(isRealtimeConnected = true)
-                    val docs = res.getOrNull().orEmpty()
+                    val assignedDocs = res.getOrNull().orEmpty()
+                    val openDocs = openRes.getOrNull().orEmpty()
+                    val docs = (assignedDocs + openDocs).distinctBy { it.first }
                     val docMap = docs.toMap()
                     var s = _uiState.value
 
@@ -432,7 +648,7 @@ class DriverViewModel : ViewModel() {
                     if (!activeOfferId.isNullOrEmpty()) {
                         val fields = docMap[activeOfferId]
                         val remoteStatus = fields?.let { FirestoreRestClient.readFieldString(it, "status") }
-                        if (fields == null || (remoteStatus != null && remoteStatus != "going" && remoteStatus != "pending" && remoteStatus != "assigned")) {
+                        if (fields == null || (remoteStatus != null && remoteStatus !in OFFER_ACTIVE_STATUSES)) {
                             s = s.copy(activeOffer = null)
                         }
                     }
@@ -448,6 +664,8 @@ class DriverViewModel : ViewModel() {
                             )
                             s = s.copy(
                                 currentTrip = null,
+                                currentTripStage = TripStage.GOING_TO_PICKUP,
+                                pendingCompleteTrip = null,
                                 rejectedOrderIds = s.rejectedOrderIds + currentTripId,
                                 notifications = listOf(notif) + s.notifications
                             )
@@ -1429,6 +1647,8 @@ class DriverViewModel : ViewModel() {
     fun logout() {
         ordersListener?.remove()
         ordersListener = null
+        openOrdersListener?.remove()
+        openOrdersListener = null
         ordersPollJob?.cancel()
         ordersWatchdogJob?.cancel()
         approvalPollJob?.cancel()
@@ -1576,6 +1796,8 @@ class DriverViewModel : ViewModel() {
         } else {
             ordersListener?.remove()
             ordersListener = null
+            openOrdersListener?.remove()
+            openOrdersListener = null
             ordersPollJob?.cancel()
             ordersWatchdogJob?.cancel()
             sendDriverLocation(acc.id, _uiState.value.currentLat, _uiState.value.currentLng, isOnline = false)
@@ -1583,33 +1805,75 @@ class DriverViewModel : ViewModel() {
     }
 
     fun acceptOffer() {
-        val offer = _uiState.value.activeOffer ?: return
+        val currentState = _uiState.value
+        val offer = currentState.activeOffer ?: return
+        val acc = currentState.currentAccount
+        val rate = currentState.commissionRate.toLong()
+
+        _uiState.value = currentState.copy(
+            currentTrip = offer,
+            currentTripStage = TripStage.GOING_TO_PICKUP,
+            pendingCompleteTrip = null,
+            activeOffer = null,
+            acceptedTripCount = currentState.acceptedTripCount + 1
+        )
+
         if (offer.firestoreOrderId.isNotEmpty()) {
             val db = firestoreDb
             if (db != null) {
-                db.collection("orders").document(offer.firestoreOrderId)
-                    .update(
-                        mapOf(
-                            "status" to "going",
-                            "acceptedAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    .addOnFailureListener {
-                        if (useCloudRestFallback) {
-                            viewModelScope.launch { FirestoreRestClient.updateOrderStatus(offer.firestoreOrderId, "going") }
+                PtshipOrderBridge.acceptOrder(
+                    db = db,
+                    orderId = offer.firestoreOrderId,
+                    driverId = acc.id,
+                    driverName = acc.name,
+                    driverRate = rate,
+                    onSuccess = {
+                        // Claimed atomically via Firestore transaction
+                    },
+                    onError = { err ->
+                        val msg = err.message.orEmpty()
+                        val isConflict = err is IllegalStateException ||
+                            msg.contains("tài xế khác", ignoreCase = true) ||
+                            msg.contains("không còn khả dụng", ignoreCase = true)
+                        if (isConflict) {
+                            val now = _uiState.value
+                            val notif = DriverNotificationItem(
+                                title = "Không thể nhận đơn ${offer.code}",
+                                message = msg.ifBlank { "Đơn đã được tài xế khác nhận." }
+                            )
+                            _uiState.value = now.copy(
+                                currentTrip = if (now.currentTrip?.firestoreOrderId == offer.firestoreOrderId) null else now.currentTrip,
+                                acceptedTripCount = (now.acceptedTripCount - 1).coerceAtLeast(0),
+                                rejectedOrderIds = now.rejectedOrderIds + offer.firestoreOrderId,
+                                feedbackMessage = notif.message,
+                                notifications = listOf(notif) + now.notifications
+                            )
+                        } else if (useCloudRestFallback) {
+                            viewModelScope.launch {
+                                FirestoreRestClient.acceptOrderRest(
+                                    orderId = offer.firestoreOrderId,
+                                    driverId = acc.id,
+                                    driverName = acc.name,
+                                    driverRate = rate,
+                                    amount = offer.amt
+                                )
+                            }
                         }
                     }
+                )
             }
-            if (useCloudRestFallback && (db == null || !_uiState.value.isRealtimeConnected)) {
-                viewModelScope.launch { FirestoreRestClient.updateOrderStatus(offer.firestoreOrderId, "going") }
+            if (useCloudRestFallback && (db == null || !currentState.isRealtimeConnected)) {
+                viewModelScope.launch {
+                    FirestoreRestClient.acceptOrderRest(
+                        orderId = offer.firestoreOrderId,
+                        driverId = acc.id,
+                        driverName = acc.name,
+                        driverRate = rate,
+                        amount = offer.amt
+                    )
+                }
             }
         }
-        _uiState.value = _uiState.value.copy(
-            currentTrip = offer,
-            activeOffer = null,
-            acceptedTripCount = _uiState.value.acceptedTripCount + 1
-        )
     }
 
     fun rejectOffer() {
@@ -1642,8 +1906,67 @@ class DriverViewModel : ViewModel() {
         }
     }
 
+    fun markArrivedPickup() {
+        val current = _uiState.value
+        val trip = current.currentTrip ?: return
+        _uiState.value = current.copy(currentTripStage = TripStage.ARRIVED_PICKUP)
+        if (trip.firestoreOrderId.isNotEmpty()) {
+            val db = firestoreDb
+            if (db != null) {
+                db.collection("orders").document(trip.firestoreOrderId)
+                    .update("status", "arrived", "arrivedAt", FieldValue.serverTimestamp(), "updatedAt", FieldValue.serverTimestamp())
+                    .addOnFailureListener {
+                        if (useCloudRestFallback) {
+                            viewModelScope.launch {
+                                FirestoreRestClient.updateOrderStatus(trip.firestoreOrderId, "arrived")
+                            }
+                        }
+                    }
+            } else if (useCloudRestFallback) {
+                viewModelScope.launch {
+                    FirestoreRestClient.updateOrderStatus(trip.firestoreOrderId, "arrived")
+                }
+            }
+        }
+    }
+
+    fun markPickedUp() {
+        val current = _uiState.value
+        val trip = current.currentTrip ?: return
+        _uiState.value = current.copy(currentTripStage = TripStage.PICKED_UP)
+        if (trip.firestoreOrderId.isNotEmpty()) {
+            val db = firestoreDb
+            if (db != null) {
+                db.collection("orders").document(trip.firestoreOrderId)
+                    .update("status", "picked_up", "pickedUpAt", FieldValue.serverTimestamp(), "updatedAt", FieldValue.serverTimestamp())
+                    .addOnFailureListener {
+                        if (useCloudRestFallback) {
+                            viewModelScope.launch {
+                                FirestoreRestClient.updateOrderStatus(trip.firestoreOrderId, "picked_up")
+                            }
+                        }
+                    }
+            } else if (useCloudRestFallback) {
+                viewModelScope.launch {
+                    FirestoreRestClient.updateOrderStatus(trip.firestoreOrderId, "picked_up")
+                }
+            }
+        }
+    }
+
+    fun openCompleteSummary() {
+        val current = _uiState.value
+        val trip = current.currentTrip ?: return
+        _uiState.value = current.copy(pendingCompleteTrip = trip)
+    }
+
+    fun dismissCompleteSummary() {
+        _uiState.value = _uiState.value.copy(pendingCompleteTrip = null)
+    }
+
     fun completeTrip() {
-        val trip = _uiState.value.currentTrip ?: return
+        val trip = _uiState.value.pendingCompleteTrip ?: _uiState.value.currentTrip ?: return
+        val discount = trip.discountAmount.coerceAtLeast(0L)
         val net = trip.netAmount(_uiState.value.commissionRate)
         val comm = trip.commissionAmount(_uiState.value.commissionRate)
         val acc = _uiState.value.currentAccount
@@ -1684,8 +2007,8 @@ class DriverViewModel : ViewModel() {
                         triggerRestComplete()
                         return@addOnSuccessListener
                     }
-                    val currentStatus = safeFieldString(snap, "status") ?: "going"
-                    if (currentStatus != "going" && currentStatus != "pending" && currentStatus != "assigned") {
+                    val currentStatus = (safeFieldString(snap, "status") ?: "going").lowercase(Locale.ROOT)
+                    if (currentStatus == "done" || currentStatus == "completed" || currentStatus == "cancelled") {
                         settled = true
                         return@addOnSuccessListener
                     }
@@ -1703,6 +2026,8 @@ class DriverViewModel : ViewModel() {
                             "driverName" to (safeFieldString(snap, "driverName") ?: if (trip.driverName.isNotEmpty()) trip.driverName else acc.name),
                             "provinceId" to (safeFieldString(snap, "provinceId") ?: trip.provinceId),
                             "amount" to orderAmt,
+                            "discountAmount" to discount,
+                            "promoCode" to trip.promoCode,
                             "commissionAmount" to orderComm,
                             "driverNet" to orderNet,
                             "createdAt" to FieldValue.serverTimestamp()
@@ -1790,7 +2115,11 @@ class DriverViewModel : ViewModel() {
             net = net,
             vt = trip.vt,
             firestoreOrderId = trip.firestoreOrderId,
-            code = trip.code
+            code = trip.code,
+            discountAmount = discount,
+            promoCode = trip.promoCode,
+            pickupDistanceMeters = trip.distanceToCustomerMeters,
+            tripDistanceMeters = trip.resolvedTripDistanceMeters()
         )
 
         val walletTx = WalletHistory(
@@ -1799,18 +2128,41 @@ class DriverViewModel : ViewModel() {
             amount = net
         )
 
+        val addedWalletItems = buildList {
+            if (discount > 0L) {
+                val promoLabel = if (trip.promoCode.isNotEmpty()) " (${trip.promoCode})" else ""
+                val orderLabel = if (trip.code.isNotEmpty()) " đơn ${trip.code}" else " chuyến #${trip.id}"
+                add(
+                    WalletHistory(
+                        time = currentTimeString(),
+                        title = "Cộng tiền giảm giá$promoLabel$orderLabel",
+                        amount = discount
+                    )
+                )
+            }
+            add(walletTx)
+        }
+
+        val notifMessage = if (discount > 0L) {
+            "Thực nhận ${formatVnd(net)} • Cộng ví mã giảm giá +${formatVnd(discount)}."
+        } else {
+            "Bạn nhận ${formatVnd(net)} sau chiết khấu ${_uiState.value.commissionRate}%."
+        }
+
         val notif = DriverNotificationItem(
             title = if (trip.code.isNotEmpty()) "Hoàn thành đơn ${trip.code}" else "Hoàn thành chuyến #${trip.id}",
-            message = "Bạn nhận ${formatVnd(net)} sau chiết khấu ${_uiState.value.commissionRate}%."
+            message = notifMessage
         )
 
         _uiState.value = _uiState.value.copy(
             currentTrip = null,
-            walletBalance = _uiState.value.walletBalance + net,
+            currentTripStage = TripStage.GOING_TO_PICKUP,
+            pendingCompleteTrip = null,
+            walletBalance = _uiState.value.walletBalance + net + discount,
             todayIncome = _uiState.value.todayIncome + net,
             totalCommissionPaid = _uiState.value.totalCommissionPaid + comm,
             tripHistory = listOf(completed) + _uiState.value.tripHistory,
-            walletHistory = listOf(walletTx) + _uiState.value.walletHistory,
+            walletHistory = addedWalletItems + _uiState.value.walletHistory,
             notifications = listOf(notif) + _uiState.value.notifications
         )
     }
@@ -1836,6 +2188,8 @@ class DriverViewModel : ViewModel() {
         }
         _uiState.value = _uiState.value.copy(
             currentTrip = null,
+            currentTripStage = TripStage.GOING_TO_PICKUP,
+            pendingCompleteTrip = null,
             rejectedOrderIds = updatedRejected
         )
     }
@@ -1851,6 +2205,7 @@ class DriverViewModel : ViewModel() {
         approvalPollJob?.cancel()
         demandPollJob?.cancel()
         ordersListener?.remove()
+        openOrdersListener?.remove()
         approvalListener?.remove()
         demandListener?.remove()
     }

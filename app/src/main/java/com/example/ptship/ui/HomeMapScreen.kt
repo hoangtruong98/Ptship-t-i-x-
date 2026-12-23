@@ -14,12 +14,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalOffer
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
@@ -57,13 +64,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import com.example.R
 import com.example.ptship.model.*
 import com.example.ui.theme.*
 
-private val FrostedSurface = Color(0xF5FFFFFF)
-private val SoftGlassBorder = Color(0xFFE5EAF0)
+private val FrostedSurface = Color(0xFAFFFFFF)
+private val SoftGlassBorder = Color(0xFFDCE5F4)
 
 @Composable
 fun HomeMapScreen(
@@ -84,6 +93,10 @@ fun HomeMapScreen(
     onNavigate: (ScreenDestination) -> Unit,
     onAcceptOffer: () -> Unit,
     onRejectOffer: () -> Unit,
+    onArrivedPickup: () -> Unit = {},
+    onPickedUp: () -> Unit = {},
+    onOpenCompleteSummary: () -> Unit = {},
+    onDismissCompleteSummary: () -> Unit = {},
     onCompleteTrip: () -> Unit,
     onCancelTrip: () -> Unit
 ) {
@@ -92,7 +105,7 @@ fun HomeMapScreen(
         val window = (view.context as? Activity)?.window
         val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
         val previousLight = controller?.isAppearanceLightStatusBars ?: true
-        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightStatusBars = true
         onDispose {
             controller?.isAppearanceLightStatusBars = previousLight
         }
@@ -125,17 +138,17 @@ fun HomeMapScreen(
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
             ) {
-                // Row A: Status bar + Driver avatar + PTship wordmark + Online switch
+                // Row A: Pure white header subtly tinted with logo sky blue
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(PtNavyDeep, PtNavyMid)
+                                colors = listOf(Color.White, Color(0xFFF5F9FF))
                             )
                         )
                         .statusBarsPadding()
-                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 14.dp)
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)
                 ) {
                     MockupTopHeaderRow(
                         driverName = state.currentAccount.name.ifBlank { "Tài xế PTship" },
@@ -145,19 +158,27 @@ fun HomeMapScreen(
                     )
                 }
 
-                // Row B: KPI Summary Card floating halfway across the navy header seam & map
+                // Thin signature PTship Blue -> Orange accent line matching logo swoosh
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(PtPrimaryBlue, PtCyanPill, PtLogoOrange, PtLogoAmber)
+                            )
+                        )
+                )
+
+                // Row B: KPI Summary Card floating halfway across the white header seam & map
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    // Split backdrop: top 46% navy continuing header, bottom 54% transparent showing map
+                    // Split backdrop: top 46% white-blue continuing header, bottom 54% transparent showing map
                     Column(modifier = Modifier.matchParentSize()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(0.46f)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(PtNavyMid, PtNavyLight)
-                                    )
-                                )
+                                .background(Color(0xFFF5F9FF))
                         )
                         Spacer(
                             modifier = Modifier
@@ -197,22 +218,22 @@ fun HomeMapScreen(
                 FloatingIconCircle(
                     icon = Icons.Rounded.WarningAmber,
                     contentDescription = "Cảnh báo khẩn cấp SOS",
-                    tint = Color(0xFFD97706),
-                    containerColor = Color(0xFFFFFBEB),
+                    tint = PtLogoOrangeDeep,
+                    containerColor = Color(0xFFFFF1EE),
                     onClick = { onNavigate(ScreenDestination.SOS) },
                     testTag = "btn_sos"
                 )
                 FloatingIconCircle(
                     icon = Icons.Rounded.Add,
                     contentDescription = "Phóng to bản đồ",
-                    tint = PtNavyDeep,
+                    tint = PtNavyMid,
                     onClick = onZoomIn,
                     testTag = "btn_zoom_in"
                 )
                 FloatingIconCircle(
                     icon = Icons.Rounded.Remove,
                     contentDescription = "Thu nhỏ bản đồ",
-                    tint = PtNavyDeep,
+                    tint = PtNavyMid,
                     onClick = onZoomOut,
                     testTag = "btn_zoom_out"
                 )
@@ -255,18 +276,38 @@ fun HomeMapScreen(
                             offer = offer,
                             countdownSec = state.offerCountdownSec,
                             commissionRate = state.commissionRate,
+                            driverLat = state.currentLat,
+                            driverLng = state.currentLng,
                             onAccept = onAcceptOffer,
                             onReject = onRejectOffer
                         )
                     } else if (trip != null) {
                         ActiveTripSheet(
                             trip = trip,
+                            stage = state.currentTripStage,
                             commissionRate = state.commissionRate,
-                            onComplete = onCompleteTrip,
+                            driverLat = state.currentLat,
+                            driverLng = state.currentLng,
+                            onArrivedPickup = onArrivedPickup,
+                            onPickedUp = onPickedUp,
+                            onRequestComplete = onOpenCompleteSummary,
                             onCancel = onCancelTrip
                         )
                     }
                 }
+            }
+
+            // Completion summary modal ("Mục hoàn thành") with full fare & promo discount breakdown
+            val pendingComplete = state.pendingCompleteTrip
+            if (pendingComplete != null) {
+                TripCompletionSummaryDialog(
+                    trip = pendingComplete,
+                    commissionRate = state.commissionRate,
+                    driverLat = state.currentLat,
+                    driverLng = state.currentLng,
+                    onDismiss = onDismissCompleteSummary,
+                    onConfirmComplete = onCompleteTrip
+                )
             }
         }
 
@@ -304,16 +345,21 @@ private fun MockupTopHeaderRow(
         ) {
             Surface(
                 shape = CircleShape,
-                border = BorderStroke(1.8.dp, Color.White.copy(alpha = 0.92f)),
+                border = BorderStroke(
+                    2.dp,
+                    Brush.linearGradient(listOf(PtPrimaryBlue, PtLogoOrange, PtLogoAmber))
+                ),
                 color = Color.White,
-                shadowElevation = 4.dp,
+                shadowElevation = 3.dp,
                 modifier = Modifier.size(40.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_ptship_logo),
                     contentDescription = "Logo PTship",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(3.dp)
                 )
             }
 
@@ -323,7 +369,7 @@ private fun MockupTopHeaderRow(
             ) {
                 Text(
                     text = driverName.uppercase(),
-                    color = Color.White,
+                    color = PtTextPrimary,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
@@ -378,24 +424,34 @@ private fun MockupTopHeaderRow(
             }
         }
 
-        // Center: PTship / TÀI XẾ Wordmark
+        // Center: PTship / TÀI XẾ Wordmark matching exact logo blue & orange
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(horizontal = 4.dp)
         ) {
-            Text(
-                text = "PTship",
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.4).sp,
-                lineHeight = 17.sp
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "PT",
+                    color = PtPrimaryBlue,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.4).sp,
+                    lineHeight = 17.sp
+                )
+                Text(
+                    text = "ship",
+                    color = PtLogoOrange,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.4).sp,
+                    lineHeight = 17.sp
+                )
+            }
             Text(
                 text = "TÀI XẾ",
-                color = Color(0xFFCBD5E1),
+                color = PtNavyMid,
                 fontSize = 8.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 letterSpacing = 1.4.sp,
                 lineHeight = 10.sp
             )
@@ -415,17 +471,17 @@ private fun GlowingOnlineSwitch(
     onToggle: () -> Unit
 ) {
     val trackBrush = if (isOnline) {
-        Brush.horizontalGradient(listOf(Color(0xFF0A4D3C), Color(0xFF10B981)))
+        Brush.horizontalGradient(listOf(PtEmeraldDeep, Color(0xFF10B981)))
     } else {
-        Brush.horizontalGradient(listOf(Color(0xFF1E293B), Color(0xFF334155)))
+        Brush.horizontalGradient(listOf(Color(0xFFE2E8F0), Color(0xFFCBD5E1)))
     }
     val borderColor by animateColorAsState(
-        targetValue = if (isOnline) Color(0xFF34D399) else Color(0xFF64748B),
+        targetValue = if (isOnline) Color(0xFF34D399) else Color(0xFF94A3B8),
         animationSpec = tween(220),
         label = "switch_border"
     )
     val dotColor by animateColorAsState(
-        targetValue = if (isOnline) Color(0xFF4ADE80) else Color(0xFF94A3B8),
+        targetValue = if (isOnline) Color(0xFF4ADE80) else Color(0xFF64748B),
         animationSpec = tween(220),
         label = "switch_dot"
     )
@@ -468,7 +524,7 @@ private fun GlowingOnlineSwitch(
                 )
                 Text(
                     text = if (isOnline) "TRỰC TUYẾN" else "NGOẠI TUYẾN",
-                    color = Color.White,
+                    color = if (isOnline) Color.White else PtTextPrimary,
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1
@@ -496,7 +552,7 @@ private fun FloatingKpiSummaryCard(
     modifier: Modifier = Modifier
 ) {
     val rateColor = if (state.acceptanceRatePercent >= AUTO_ACCEPT_MIN_RATE_PERCENT) {
-        PtNavyDeep
+        PtEmeraldDeep
     } else {
         PtErrorRed
     }
@@ -505,8 +561,8 @@ private fun FloatingKpiSummaryCard(
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
         color = Color.White,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.dp, Color(0xFFE8EDF4))
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, PtBorder)
     ) {
         Row(
             modifier = Modifier
@@ -519,7 +575,7 @@ private fun FloatingKpiSummaryCard(
             KpiColumn(
                 label = "Thu nhập",
                 value = formatVnd(state.todayIncome),
-                valueColor = PtNavyDeep,
+                valueColor = PtTextPrimary,
                 onClick = onOpenIncome,
                 testTag = "pill_today_earnings",
                 modifier = Modifier.weight(1.16f)
@@ -531,7 +587,7 @@ private fun FloatingKpiSummaryCard(
             KpiColumn(
                 label = "Chuyến đi",
                 value = "${state.tripHistory.size}",
-                valueColor = PtNavyDeep,
+                valueColor = PtTextPrimary,
                 onClick = onOpenTrips,
                 testTag = "kpi_trips",
                 modifier = Modifier.weight(0.76f)
@@ -567,7 +623,7 @@ private fun FloatingKpiSummaryCard(
                 Text(
                     text = "Ví tài xế",
                     fontSize = 10.sp,
-                    color = PtNavInactive,
+                    color = PtTextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -575,20 +631,20 @@ private fun FloatingKpiSummaryCard(
                     text = if (state.isWalletEyeHidden) "••••••" else formatVnd(state.walletBalance),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = PtNavyDeep,
+                    color = PtPrimaryBlue,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Surface(
                     shape = RoundedCornerShape(7.dp),
-                    color = PtSurfaceSubtle,
-                    border = BorderStroke(1.dp, Color(0xFFCBD5E1))
+                    color = PtLogoOrangeSoft,
+                    border = BorderStroke(1.dp, PtLogoOrange.copy(alpha = 0.35f))
                 ) {
                     Text(
                         text = "Nạp/Rút",
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = PtNavyDeep,
+                        color = PtLogoOrange,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
@@ -620,7 +676,7 @@ private fun KpiColumn(
         Text(
             text = label,
             fontSize = 10.sp,
-            color = PtNavInactive,
+            color = PtNightTextMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
@@ -644,7 +700,7 @@ private fun KpiDivider() {
             .fillMaxHeight()
             .padding(vertical = 4.dp)
             .width(1.dp)
-            .background(Color(0xFFE2E8F0))
+            .background(PtBorder)
     )
 }
 
@@ -670,7 +726,7 @@ private fun SearchingStatusPill(
 
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = Color.White,
+        color = PtNightCard,
         border = BorderStroke(1.dp, SoftGlassBorder),
         shadowElevation = 6.dp,
         modifier = modifier.testTag("pill_search_status")
@@ -690,7 +746,7 @@ private fun SearchingStatusPill(
                 text = label,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = PtNavyDeep
+                color = PtNightTextPrimary
             )
         }
     }
@@ -710,8 +766,8 @@ private fun DemandZoneLegend(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            LegendSwatch(color = Color(0xFFEF4444), borderColor = Color(0xFFDC2626), label = "Nhiều đơn")
-            LegendSwatch(color = Color(0xFFFACC15), borderColor = Color(0xFFCA8A04), label = "Ít đơn")
+            LegendSwatch(color = Color(0xFFEF4444), borderColor = Color(0xFFFCA5A5), label = "Nhiều đơn")
+            LegendSwatch(color = Color(0xFFFACC15), borderColor = Color(0xFFFDE68A), label = "Ít đơn")
             LegendSwatch(color = Color.White, borderColor = Color(0xFFCBD5E1), label = "Trống")
         }
     }
@@ -734,7 +790,7 @@ private fun LegendSwatch(color: Color, borderColor: Color, label: String) {
             text = label,
             fontSize = 10.sp,
             fontWeight = FontWeight.Medium,
-            color = PtNavyDeep
+            color = PtNightTextPrimary
         )
     }
 }
@@ -770,22 +826,44 @@ private fun FloatingIconCircle(
     }
 }
 
-private fun launchGoogleMaps(context: Context, address: String) {
+private fun resolvePickupDistanceMeters(offer: TripOffer, driverLat: Double, driverLng: Double): Int? {
+    if (offer.distanceToCustomerMeters != null && offer.distanceToCustomerMeters > 0) {
+        return offer.distanceToCustomerMeters
+    }
+    val pLat = offer.pickupLat
+    val pLng = offer.pickupLng
+    if (pLat != null && pLng != null && !(pLat == 0.0 && pLng == 0.0) && !(driverLat == 0.0 && driverLng == 0.0)) {
+        return calculateDistanceMeters(driverLat, driverLng, pLat, pLng).toInt().coerceAtLeast(1)
+    }
+    return null
+}
+
+private fun launchGoogleMaps(
+    context: Context,
+    address: String,
+    lat: Double? = null,
+    lng: Double? = null
+) {
+    val hasCoords = lat != null && lng != null && !(lat == 0.0 && lng == 0.0)
+    val navQuery = if (hasCoords) "$lat,$lng" else Uri.encode(address)
+    val webUrl = if (hasCoords) {
+        "https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving"
+    } else {
+        "https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(address)}&travelmode=driving"
+    }
     try {
-        val gmmIntentUri = Uri.parse("google.navigation:q=${Uri.encode(address)}")
+        val gmmIntentUri = Uri.parse("google.navigation:q=$navQuery&mode=d")
         val mapIntent = Intent(Intent.ACTION_VIEW, gmmIntentUri).apply {
             setPackage("com.google.android.apps.maps")
         }
         if (mapIntent.resolveActivity(context.packageManager) != null) {
             context.startActivity(mapIntent)
         } else {
-            val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(address)}")
-            context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
         }
     } catch (_: Exception) {
         try {
-            val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(address)}")
-            context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
         } catch (_: Exception) {
             Toast.makeText(
                 context,
@@ -801,22 +879,27 @@ private fun TripOfferSheet(
     offer: TripOffer,
     countdownSec: Int,
     commissionRate: Int,
+    driverLat: Double,
+    driverLng: Double,
     onAccept: () -> Unit,
     onReject: () -> Unit
 ) {
     val context = LocalContext.current
     val net = offer.netAmount(commissionRate)
+    val pickupDistMeters = resolvePickupDistanceMeters(offer, driverLat, driverLng)
+    val tripDistMeters = offer.resolvedTripDistanceMeters()
     val vehicleBadge = if (offer.vt == VehicleType.CAR) "PT-Car" else "PT-Bike"
-    val serviceBadge = when (offer.serviceType) {
-        "delivery_2h" -> "GIAO HÀNG SIÊU TỐC"
+    val serviceBadge = when {
+        offer.storeName.isNotEmpty() -> "ĐƠN CỬA HÀNG"
+        offer.serviceType == "delivery_2h" -> "GIAO HÀNG SIÊU TỐC"
         else -> "CHỞ KHÁCH NHANH"
     }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Color.White,
-        shadowElevation = 12.dp,
-        border = BorderStroke(1.dp, SoftGlassBorder),
+        color = PtNightCard,
+        shadowElevation = 14.dp,
+        border = BorderStroke(1.dp, PtNightBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -851,12 +934,12 @@ private fun TripOfferSheet(
                     )
                 }
                 Surface(
-                    color = if (offer.serviceType == "delivery_2h") PtCyanPill else PtPrimaryBlueSoft,
+                    color = if (offer.serviceType == "delivery_2h") PtLogoOrangeSoft else PtPrimaryBlueSoft,
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
                         text = serviceBadge,
-                        color = if (offer.serviceType == "delivery_2h") PtNavyDeep else PtPrimaryBlue,
+                        color = if (offer.serviceType == "delivery_2h") PtLogoOrange else PtPrimaryBlue,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -876,7 +959,7 @@ private fun TripOfferSheet(
                 ) {
                     Text(
                         text = "ĐƠN HÀNG MỚI",
-                        color = PtNavyDeep,
+                        color = PtNightTextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.2.sp
@@ -894,7 +977,7 @@ private fun TripOfferSheet(
                         )
                         Text(
                             text = "Thu nhập (trừ $commissionRate%)",
-                            color = PtNavInactive,
+                            color = PtNightTextMuted,
                             fontSize = 10.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -911,43 +994,80 @@ private fun TripOfferSheet(
                     CountdownRing(seconds = countdownSec, totalSeconds = 15)
                     Text(
                         text = "Còn ${countdownSec} giây",
-                        color = PtNavyDeep,
+                        color = PtNightTextPrimary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
             }
 
-            HorizontalDivider(color = Color(0xFFE2E8F0), thickness = 1.dp)
+            HorizontalDivider(color = PtNightBorder, thickness = 1.dp)
+
+            // Prominent pickup & dropoff distance badges
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DistanceInfoBadge(
+                    icon = Icons.Rounded.LocationOn,
+                    label = "Khoảng cách đón",
+                    value = formatDistanceVi(pickupDistMeters),
+                    containerColor = PtPrimaryBlueSoft,
+                    accentColor = PtPrimaryBlue,
+                    modifier = Modifier.weight(1f)
+                )
+                DistanceInfoBadge(
+                    icon = Icons.Rounded.Flag,
+                    label = "Khoảng cách trả",
+                    value = formatDistanceVi(tripDistMeters),
+                    containerColor = PtLogoOrangeSoft,
+                    accentColor = PtLogoOrange,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
             // Green -> Orange Route Block
             RouteTimelineBlock(
                 pickupAddress = offer.a,
                 dropoffAddress = offer.b,
-                onPickupClick = { launchGoogleMaps(context, offer.a) },
-                onDropoffClick = { launchGoogleMaps(context, offer.b) }
+                onPickupClick = { launchGoogleMaps(context, offer.a, offer.pickupLat, offer.pickupLng) },
+                onDropoffClick = { launchGoogleMaps(context, offer.b, offer.dropoffLat, offer.dropoffLng) }
             )
 
-            // Meta Info Rows (Distance & Payment)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Route,
-                    contentDescription = null,
-                    tint = PtNavInactive,
-                    modifier = Modifier.size(16.dp)
-                )
-                val distText = offer.distanceToCustomerMeters?.let {
-                    "Cách bạn ${it}m • Chạm địa chỉ để chỉ đường"
-                } ?: "Chạm địa chỉ để mở chỉ đường Google Maps"
-                Text(
-                    text = distText,
-                    fontSize = 12.sp,
-                    color = PtNavyDeep,
-                    fontWeight = FontWeight.Medium
-                )
+            // Customer promo discount preview badge
+            if (offer.discountAmount > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = PtOnlineGreenSoft,
+                    border = BorderStroke(1.dp, PtOnlineGreen.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalOffer,
+                            contentDescription = null,
+                            tint = PtOnlineGreen,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        val promoText = if (offer.promoCode.isNotEmpty()) {
+                            "Mã ${offer.promoCode}: -${formatVnd(offer.discountAmount)} • Cộng vào ví khi hoàn thành"
+                        } else {
+                            "Giảm giá khách: -${formatVnd(offer.discountAmount)} • Cộng vào ví khi hoàn thành"
+                        }
+                        Text(
+                            text = promoText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PtOnlineGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             Row(
@@ -957,18 +1077,22 @@ private fun TripOfferSheet(
                 Icon(
                     imageVector = Icons.Rounded.CreditCard,
                     contentDescription = null,
-                    tint = PtNavInactive,
+                    tint = PtNightTextMuted,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "Ví PTship / Tiền mặt",
+                    text = if (offer.discountAmount > 0L) {
+                        "Khách trả: ${formatVnd(offer.customerPayAmount)} • Giá gốc: ${formatVnd(offer.amt)}"
+                    } else {
+                        "Ví PTship / Tiền mặt • Giá cuốc: ${formatVnd(offer.amt)}"
+                    },
                     fontSize = 12.sp,
-                    color = PtNavyDeep,
+                    color = PtNightTextPrimary,
                     fontWeight = FontWeight.Medium
                 )
             }
 
-            // Action Buttons: Bỏ qua | CHẤP NHẬN ĐƠN (net)
+            // Action Buttons: Bỏ qua | XÁC NHẬN CHUYẾN (auto opens Google Maps to pickup)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -982,12 +1106,12 @@ private fun TripOfferSheet(
                         .height(48.dp)
                         .testTag("btn_reject_trip"),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = PtSurfaceSubtle)
+                    border = BorderStroke(1.dp, PtBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White)
                 ) {
                     Text(
                         text = "Bỏ qua",
-                        color = PtNavyDeep,
+                        color = PtTextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
@@ -999,20 +1123,20 @@ private fun TripOfferSheet(
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(
-                            Brush.horizontalGradient(listOf(PtEmeraldBright, PtEmeraldDeep))
+                            Brush.horizontalGradient(listOf(PtPrimaryBlue, PtNavyMid))
                         )
                         .clickable {
                             onAccept()
-                            launchGoogleMaps(context, offer.a)
+                            launchGoogleMaps(context, offer.a, offer.pickupLat, offer.pickupLng)
                         }
                         .testTag("btn_accept_trip"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "CHẤP NHẬN ĐƠN (${formatVnd(net)})",
+                        text = "XÁC NHẬN CHUYẾN (${formatVnd(net)})",
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp)
@@ -1024,21 +1148,89 @@ private fun TripOfferSheet(
 }
 
 @Composable
+private fun DistanceInfoBadge(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    containerColor: Color,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.22f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = label,
+                    fontSize = 9.5.sp,
+                    color = PtTextMuted,
+                    maxLines = 1
+                )
+                Text(
+                    text = value,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accentColor,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActiveTripSheet(
     trip: TripOffer,
+    stage: TripStage,
     commissionRate: Int,
-    onComplete: () -> Unit,
+    driverLat: Double,
+    driverLng: Double,
+    onArrivedPickup: () -> Unit,
+    onPickedUp: () -> Unit,
+    onRequestComplete: () -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
     val net = trip.netAmount(commissionRate)
     val comm = trip.commissionAmount(commissionRate)
+    val pickupDistMeters = resolvePickupDistanceMeters(trip, driverLat, driverLng)
+    val tripDistMeters = trip.resolvedTripDistanceMeters()
+
+    val badgeColor = when (stage) {
+        TripStage.GOING_TO_PICKUP -> PtPrimaryBlueSoft
+        TripStage.ARRIVED_PICKUP -> PtLogoOrangeSoft
+        TripStage.PICKED_UP -> PtOnlineGreenSoft
+    }
+    val badgeTextColor = when (stage) {
+        TripStage.GOING_TO_PICKUP -> PtPrimaryBlue
+        TripStage.ARRIVED_PICKUP -> PtLogoOrange
+        TripStage.PICKED_UP -> PtOnlineGreen
+    }
+    val stageTitle = when (stage) {
+        TripStage.GOING_TO_PICKUP -> "ĐANG ĐẾN ĐIỂM ĐÓN"
+        TripStage.ARRIVED_PICKUP -> "ĐÃ ĐẾN ĐIỂM ĐÓN"
+        TripStage.PICKED_UP -> "ĐANG ĐẾN ĐIỂM ĐẾN"
+    }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Color.White,
-        shadowElevation = 12.dp,
-        border = BorderStroke(1.dp, SoftGlassBorder),
+        color = PtNightCard,
+        shadowElevation = 14.dp,
+        border = BorderStroke(1.dp, PtNightBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1054,24 +1246,31 @@ private fun ActiveTripSheet(
                     .background(Color(0xFFCBD5E1))
             )
 
+            // Step indicator pills: 1. Đến nơi -> 2. Đón khách -> 3. Hoàn thành
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TripStageStepChip("1. Đến đón", stage == TripStage.GOING_TO_PICKUP, stage != TripStage.GOING_TO_PICKUP, Modifier.weight(1f))
+                TripStageStepChip("2. Đón khách", stage == TripStage.ARRIVED_PICKUP, stage == TripStage.PICKED_UP, Modifier.weight(1f))
+                TripStageStepChip("3. Trả khách", stage == TripStage.PICKED_UP, false, Modifier.weight(1f))
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = PtOnlineGreenSoft,
-                    shape = RoundedCornerShape(6.dp)
+                    color = badgeColor,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, badgeTextColor.copy(alpha = 0.25f))
                 ) {
-                    val activeTitle = if (trip.code.isNotEmpty()) {
-                        "ĐANG CHẠY • ${trip.code}"
-                    } else {
-                        "ĐANG THỰC HIỆN #${trip.id}"
-                    }
+                    val codeLabel = if (trip.code.isNotEmpty()) " • ${trip.code}" else " #${trip.id}"
                     Text(
-                        text = activeTitle,
-                        color = PtEmeraldDeep,
-                        fontSize = 11.sp,
+                        text = "$stageTitle$codeLabel",
+                        color = badgeTextColor,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
@@ -1079,30 +1278,32 @@ private fun ActiveTripSheet(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
-                        onClick = { launchGoogleMaps(context, trip.a) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        onClick = { launchGoogleMaps(context, trip.a, trip.pickupLat, trip.pickupLng) },
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PtNightBorder),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .heightIn(min = 40.dp)
                             .testTag("btn_nav_pickup")
                     ) {
                         Icon(Icons.Rounded.Navigation, contentDescription = null, tint = PtMapBluePin, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(3.dp))
                         Text("Đón", fontSize = 11.sp, color = PtMapBluePin, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = { launchGoogleMaps(context, trip.b) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        onClick = { launchGoogleMaps(context, trip.b, trip.dropoffLat, trip.dropoffLng) },
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PtNightBorder),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .heightIn(min = 40.dp)
                             .testTag("btn_nav_dropoff")
                     ) {
-                        Icon(Icons.Rounded.Navigation, contentDescription = null, tint = PtEmeraldDeep, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Trả", fontSize = 11.sp, color = PtEmeraldDeep, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.Navigation, contentDescription = null, tint = PtLogoOrange, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Trả", fontSize = 11.sp, color = PtLogoOrange, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1114,24 +1315,46 @@ private fun ActiveTripSheet(
                 Text(
                     text = formatVnd(net),
                     color = PtEmeraldDeep,
-                    fontSize = 21.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
                     text = "Chiết khấu $commissionRate%: ${formatVnd(comm)}",
-                    color = PtNavInactive,
+                    color = PtNightTextMuted,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(bottom = 2.dp)
                 )
             }
 
-            HorizontalDivider(color = Color(0xFFE2E8F0), thickness = 1.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DistanceInfoBadge(
+                    icon = Icons.Rounded.LocationOn,
+                    label = "Khoảng cách đón",
+                    value = formatDistanceVi(pickupDistMeters),
+                    containerColor = PtPrimaryBlueSoft,
+                    accentColor = PtPrimaryBlue,
+                    modifier = Modifier.weight(1f)
+                )
+                DistanceInfoBadge(
+                    icon = Icons.Rounded.Flag,
+                    label = "Khoảng cách trả",
+                    value = formatDistanceVi(tripDistMeters),
+                    containerColor = PtLogoOrangeSoft,
+                    accentColor = PtLogoOrange,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            HorizontalDivider(color = PtNightBorder, thickness = 1.dp)
 
             RouteTimelineBlock(
                 pickupAddress = trip.a,
                 dropoffAddress = trip.b,
-                onPickupClick = { launchGoogleMaps(context, trip.a) },
-                onDropoffClick = { launchGoogleMaps(context, trip.b) }
+                onPickupClick = { launchGoogleMaps(context, trip.a, trip.pickupLat, trip.pickupLng) },
+                onDropoffClick = { launchGoogleMaps(context, trip.b, trip.dropoffLat, trip.dropoffLng) }
             )
 
             Row(
@@ -1152,20 +1375,43 @@ private fun ActiveTripSheet(
                     Text("Hủy", color = Color.White, fontWeight = FontWeight.Bold)
                 }
 
+                val (ctaText, ctaBrush, ctaTag, ctaAction) = when (stage) {
+                    TripStage.GOING_TO_PICKUP -> Quadruple(
+                        "ĐÃ ĐẾN NƠI",
+                        Brush.horizontalGradient(listOf(PtPrimaryBlue, PtNavyMid)),
+                        "btn_arrived_pickup"
+                    ) {
+                        onArrivedPickup()
+                    }
+                    TripStage.ARRIVED_PICKUP -> Quadruple(
+                        "ĐÃ ĐÓN KHÁCH",
+                        Brush.horizontalGradient(listOf(PtLogoOrange, PtLogoAmber)),
+                        "btn_picked_up"
+                    ) {
+                        onPickedUp()
+                        launchGoogleMaps(context, trip.b, trip.dropoffLat, trip.dropoffLng)
+                    }
+                    TripStage.PICKED_UP -> Quadruple(
+                        "HOÀN THÀNH",
+                        Brush.horizontalGradient(listOf(PtEmeraldBright, PtEmeraldDeep)),
+                        "btn_complete_trip"
+                    ) {
+                        onRequestComplete()
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .weight(2f)
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.horizontalGradient(listOf(PtEmeraldBright, PtEmeraldDeep))
-                        )
-                        .clickable(onClick = onComplete)
-                        .testTag("btn_complete_trip"),
+                        .background(ctaBrush)
+                        .clickable(onClick = ctaAction)
+                        .testTag(ctaTag),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "HOÀN THÀNH ĐƠN",
+                        text = ctaText,
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 13.5.sp
@@ -1173,6 +1419,345 @@ private fun ActiveTripSheet(
                 }
             }
         }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@Composable
+private fun TripStageStepChip(
+    text: String,
+    active: Boolean,
+    done: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val bg = when {
+        active -> PtPrimaryBlue
+        done -> PtOnlineGreenSoft
+        else -> PtSurfaceSubtle
+    }
+    val fg = when {
+        active -> Color.White
+        done -> PtOnlineGreen
+        else -> PtTextMuted
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bg,
+        modifier = modifier
+    ) {
+        Text(
+            text = if (done) "✓ $text" else text,
+            color = fg,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun TripCompletionSummaryDialog(
+    trip: TripOffer,
+    commissionRate: Int,
+    driverLat: Double,
+    driverLng: Double,
+    onDismiss: () -> Unit,
+    onConfirmComplete: () -> Unit
+) {
+    val discount = trip.discountAmount.coerceAtLeast(0L)
+    val comm = trip.commissionAmount(commissionRate)
+    val net = trip.netAmount(commissionRate)
+    val customerPay = trip.customerPayAmount
+    val pickupDist = resolvePickupDistanceMeters(trip, driverLat, driverLng)
+    val tripDist = trip.resolvedTripDistanceMeters()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color.White,
+            border = BorderStroke(1.dp, PtBorder),
+            shadowElevation = 18.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .padding(horizontal = 16.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Header
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = PtOnlineGreenSoft,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = PtOnlineGreen,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hoàn thành chuyến đi",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = PtTextPrimary
+                        )
+                        val sub = if (trip.code.isNotEmpty()) "Mã đơn: ${trip.code}" else "Chuyến #${trip.id}"
+                        Text(
+                            text = "$sub • ${trip.serviceLabelVi}",
+                            fontSize = 12.sp,
+                            color = PtTextMuted
+                        )
+                    }
+                }
+
+                // Route & Distances card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = PtSurfaceSubtle,
+                    border = BorderStroke(1.dp, PtBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 5.dp)
+                                    .size(10.dp)
+                                    .background(PtEmeraldBright, CircleShape)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Điểm đón", fontSize = 10.5.sp, color = PtTextMuted, fontWeight = FontWeight.SemiBold)
+                                Text(trip.a, fontSize = 13.sp, color = PtTextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Khoảng cách đón: ${formatDistanceVi(pickupDist)}",
+                                    fontSize = 11.sp,
+                                    color = PtPrimaryBlue,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = PtBorder, thickness = 1.dp)
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 5.dp)
+                                    .size(10.dp)
+                                    .background(PtLogoOrange, CircleShape)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Điểm đến", fontSize = 10.5.sp, color = PtTextMuted, fontWeight = FontWeight.SemiBold)
+                                Text(trip.b, fontSize = 13.sp, color = PtTextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Khoảng cách trả khách: ${formatDistanceVi(tripDist)}",
+                                    fontSize = 11.sp,
+                                    color = PtLogoOrange,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Financial breakdown card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, PtBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SummaryMoneyRow(
+                            label = "Số tiền cuốc xe (giá gốc)",
+                            value = formatVnd(trip.amt),
+                            valueColor = PtTextPrimary
+                        )
+                        val promoLabel = if (trip.promoCode.isNotEmpty()) {
+                            "Trừ mã giảm giá (${trip.promoCode})"
+                        } else {
+                            "Trừ mã giảm giá của khách"
+                        }
+                        SummaryMoneyRow(
+                            label = promoLabel,
+                            value = if (discount > 0L) "-${formatVnd(discount)}" else "0đ",
+                            valueColor = if (discount > 0L) PtLogoOrange else PtTextMuted
+                        )
+                        SummaryMoneyRow(
+                            label = "Khách thanh toán",
+                            value = formatVnd(customerPay),
+                            valueColor = PtPrimaryBlue,
+                            bold = true
+                        )
+                        HorizontalDivider(color = PtBorder, thickness = 1.dp)
+                        SummaryMoneyRow(
+                            label = "Chiết khấu nền tảng ($commissionRate%)",
+                            value = "-${formatVnd(comm)}",
+                            valueColor = PtErrorRed
+                        )
+                        HorizontalDivider(color = PtBorder, thickness = 1.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Số tiền thực nhận được",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PtTextPrimary
+                            )
+                            Text(
+                                text = formatVnd(net),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PtEmeraldDeep
+                            )
+                        }
+                    }
+                }
+
+                // Wallet reimbursement banner for discount amount
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (discount > 0L) PtPrimaryBlueSoft else PtSurfaceSubtle,
+                    border = BorderStroke(
+                        1.dp,
+                        if (discount > 0L) PtPrimaryBlue.copy(alpha = 0.28f) else PtBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = if (discount > 0L) PtPrimaryBlue else PtTextMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (discount > 0L) {
+                                    "Cộng tiền giảm giá vào ví: +${formatVnd(discount)}"
+                                } else {
+                                    "Không có mã giảm giá • Cộng thu nhập vào ví"
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (discount > 0L) PtPrimaryBlue else PtTextPrimary
+                            )
+                            Text(
+                                text = if (discount > 0L) {
+                                    "Tổng cộng vào ví tài xế: ${formatVnd(net + discount)}"
+                                } else {
+                                    "Tổng cộng vào ví tài xế: ${formatVnd(net)}"
+                                },
+                                fontSize = 11.sp,
+                                color = PtTextMuted
+                            )
+                        }
+                    }
+                }
+
+                // Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, PtBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("btn_back_from_summary")
+                    ) {
+                        Text("Quay lại", color = PtTextPrimary, fontWeight = FontWeight.Bold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.6f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.horizontalGradient(listOf(PtEmeraldBright, PtEmeraldDeep))
+                            )
+                            .clickable(onClick = onConfirmComplete)
+                            .testTag("btn_confirm_complete_trip"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "XÁC NHẬN HOÀN THÀNH",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryMoneyRow(
+    label: String,
+    value: String,
+    valueColor: Color,
+    bold: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            color = if (bold) PtTextPrimary else PtTextMuted,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            fontSize = if (bold) 14.sp else 13.sp,
+            color = valueColor,
+            fontWeight = if (bold) FontWeight.ExtraBold else FontWeight.Bold
+        )
     }
 }
 
@@ -1271,7 +1856,7 @@ private fun RouteTimelineBlock(
         ) {
             Text(
                 text = pickupAddress,
-                color = PtNavyDeep,
+                color = PtNightTextPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -1284,7 +1869,7 @@ private fun RouteTimelineBlock(
             )
             Text(
                 text = dropoffAddress,
-                color = PtNavyDeep,
+                color = PtNightTextPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -1310,7 +1895,7 @@ private fun MockupBottomNavBar(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = Color(0xFFE5EAF0), thickness = 1.dp)
+            HorizontalDivider(color = PtBorder, thickness = 1.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1378,7 +1963,7 @@ private fun MockupNavItem(
     testTag: String,
     modifier: Modifier = Modifier
 ) {
-    val contentColor = if (selected) PtNavyDeep else PtNavInactive
+    val contentColor = if (selected) PtPrimaryBlue else PtNavInactive
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()

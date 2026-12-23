@@ -64,13 +64,19 @@ enum class ScreenDestination {
     SOS
 }
 
+enum class TripStage(val labelVi: String) {
+    GOING_TO_PICKUP("Đang đến điểm đón"),
+    ARRIVED_PICKUP("Đã đến điểm đón"),
+    PICKED_UP("Đang chở khách đến điểm đến")
+}
+
 data class TripOffer(
     val id: Int,
     val vt: VehicleType,
     val a: String, // Pickup
     val b: String, // Dropoff
     val mult: Float, // e.g. 1.5 during peak hours
-    val amt: Long, // Total fare
+    val amt: Long, // Total original fare
     val firestoreOrderId: String = "",
     val code: String = "",
     val driverId: String = "",
@@ -84,8 +90,25 @@ data class TripOffer(
     val pickupLng: Double? = null,
     val dropoffLat: Double? = null,
     val dropoffLng: Double? = null,
-    val distanceToCustomerMeters: Int? = null
+    val distanceToCustomerMeters: Int? = null,
+    val tripDistanceMeters: Int? = null,
+    val discountAmount: Long = 0L,
+    val promoCode: String = "",
+    val storeName: String = ""
 ) {
+    val customerPayAmount: Long
+        get() = (amt - discountAmount.coerceAtLeast(0L)).coerceAtLeast(0L)
+
+    fun resolvedTripDistanceMeters(): Int? {
+        if (tripDistanceMeters != null && tripDistanceMeters > 0) return tripDistanceMeters
+        if (pickupLat != null && pickupLng != null && dropoffLat != null && dropoffLng != null &&
+            !(pickupLat == 0.0 && pickupLng == 0.0) && !(dropoffLat == 0.0 && dropoffLng == 0.0)
+        ) {
+            return calculateDistanceMeters(pickupLat, pickupLng, dropoffLat, dropoffLng).toInt().coerceAtLeast(1)
+        }
+        return null
+    }
+
     fun netAmount(commissionRate: Int): Long {
         if (customDriverNet != null) return customDriverNet.coerceAtLeast(0L)
         val commission = Math.round(amt * commissionRate / 100.0)
@@ -99,6 +122,7 @@ data class TripOffer(
 
     val serviceLabelVi: String
         get() = when {
+            storeName.isNotEmpty() -> "Đơn cửa hàng"
             serviceType == "delivery_2h" -> "Chuyển hàng 2h"
             vt == VehicleType.CAR -> "Ô tô"
             else -> "Biker"
@@ -121,7 +145,11 @@ data class CompletedTrip(
     val net: Long,
     val vt: VehicleType,
     val firestoreOrderId: String = "",
-    val code: String = ""
+    val code: String = "",
+    val discountAmount: Long = 0L,
+    val promoCode: String = "",
+    val pickupDistanceMeters: Int? = null,
+    val tripDistanceMeters: Int? = null
 )
 
 data class WalletHistory(
@@ -166,6 +194,8 @@ data class DriverUiState(
     val activeOffer: TripOffer? = null,
     val offerCountdownSec: Int = 15,
     val currentTrip: TripOffer? = null,
+    val currentTripStage: TripStage = TripStage.GOING_TO_PICKUP,
+    val pendingCompleteTrip: TripOffer? = null,
 
     // Performance & Stats
     val offeredTripCount: Int = 0,
@@ -256,6 +286,15 @@ fun calculateDistanceMeters(
 fun formatVnd(amount: Long): String {
     val formatter = NumberFormat.getInstance(Locale("vi", "VN"))
     return "${formatter.format(amount)}đ"
+}
+
+fun formatDistanceVi(meters: Int?): String {
+    if (meters == null || meters <= 0) return "--"
+    return if (meters < 1000) {
+        "$meters m"
+    } else {
+        String.format(Locale.US, "%.1f km", meters / 1000.0)
+    }
 }
 
 object SampleData {

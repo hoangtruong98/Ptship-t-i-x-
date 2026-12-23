@@ -34,6 +34,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -312,7 +314,8 @@ private fun LiveOsmMapLayer(
             isAntiAlias = true
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            color = Color(0xFF1B1F24).toArgb()
+            color = Color(0xFF0F172A).toArgb()
+            setShadowLayer(4f, 0f, 1f, Color.White.toArgb())
         }
     }
 
@@ -357,7 +360,7 @@ private fun LiveOsmMapLayer(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFFEEF1F5))
+            .background(Color(0xFFF5F8FE))
     ) {
         Canvas(
             modifier = Modifier
@@ -374,9 +377,9 @@ private fun LiveOsmMapLayer(
                     }
                 }
         ) {
-            // Subtle background grid fallback while tiles download
+            // Subtle logo-tinted background grid fallback while tiles download
             val gridStep = 48.dp.toPx()
-            val gridColor = Color(0xFFE1E6EC)
+            val gridColor = Color(0xFFDCE5F4)
             var gx = (state.mapPanX % gridStep)
             while (gx < size.width) {
                 drawLine(gridColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
@@ -590,9 +593,9 @@ private fun LiveOsmMapLayer(
             }
         }
 
-        // Subtle OSM Attribution
+        // Subtle OSM Attribution (light translucent for white theme)
         Surface(
-            color = Color.White.copy(alpha = 0.78f),
+            color = Color(0xD9FFFFFF),
             shape = RoundedCornerShape(4.dp),
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -601,7 +604,7 @@ private fun LiveOsmMapLayer(
             Text(
                 text = "© OpenStreetMap",
                 fontSize = 9.sp,
-                color = Color(0xFF475467),
+                color = Color(0xFF475569),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
