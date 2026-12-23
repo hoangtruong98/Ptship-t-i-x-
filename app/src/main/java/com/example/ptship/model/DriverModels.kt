@@ -165,6 +165,7 @@ data class DriverNotificationItem(
 
 data class DriverUiState(
     val isAuthenticated: Boolean = false,
+    val isTestMode: Boolean = false,
     val authScreen: AuthScreenType = AuthScreenType.LOGIN,
     val isAuthLoading: Boolean = false,
     val authError: String = "",

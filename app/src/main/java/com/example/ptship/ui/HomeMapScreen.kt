@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
@@ -98,7 +99,8 @@ fun HomeMapScreen(
     onOpenCompleteSummary: () -> Unit = {},
     onDismissCompleteSummary: () -> Unit = {},
     onCompleteTrip: () -> Unit,
-    onCancelTrip: () -> Unit
+    onCancelTrip: () -> Unit,
+    onTriggerTestOffer: () -> Unit = {}
 ) {
     val view = LocalView.current
     DisposableEffect(view) {
@@ -262,13 +264,54 @@ fun HomeMapScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Status Pill ("Đang tìm đơn..." / "Ngoại tuyến") anchored right above card/bottom nav
-                SearchingStatusPill(
-                    isOnline = state.isOnline,
-                    isRealtimeConnected = state.isRealtimeConnected,
-                    hasActiveOrder = offer != null || trip != null,
-                    modifier = Modifier.align(Alignment.End)
-                )
+                // Status Pill ("Đang tìm đơn..." / "Ngoại tuyến") + Closed Test quick trip trigger
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (state.isTestMode && offer == null && trip == null) {
+                        Arrangement.SpaceBetween
+                    } else {
+                        Arrangement.End
+                    },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.isTestMode && offer == null && trip == null) {
+                        Surface(
+                            onClick = onTriggerTestOffer,
+                            shape = RoundedCornerShape(999.dp),
+                            color = PtLogoOrange,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_trigger_test_offer")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Chuyến mẫu (Test)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    SearchingStatusPill(
+                        isOnline = state.isOnline,
+                        isRealtimeConnected = state.isRealtimeConnected,
+                        hasActiveOrder = offer != null || trip != null
+                    )
+                }
 
                 key(offer != null, trip != null) {
                     if (offer != null) {

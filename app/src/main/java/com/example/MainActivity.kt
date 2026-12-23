@@ -268,7 +268,8 @@ class MainActivity : ComponentActivity() {
                                 onLogin = vm::login,
                                 onRegister = vm::register,
                                 onCheckApproval = vm::checkApprovalStatus,
-                                onSwitchAuthScreen = vm::setAuthScreen
+                                onSwitchAuthScreen = vm::setAuthScreen,
+                                onQuickTestMode = vm::enterQuickTestMode
                             )
                         } else {
                             if (state.currentScreen != ScreenDestination.HOME) {
@@ -306,7 +307,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenCompleteSummary = vm::openCompleteSummary,
                                     onDismissCompleteSummary = vm::dismissCompleteSummary,
                                     onCompleteTrip = vm::completeTrip,
-                                    onCancelTrip = vm::cancelTrip
+                                    onCancelTrip = vm::cancelTrip,
+                                    onTriggerTestOffer = vm::triggerTestTripOffer
                                 )
                                 ScreenDestination.PROFILE -> ProfileScreen(
                                     state = state,

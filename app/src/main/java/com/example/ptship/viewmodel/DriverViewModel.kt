@@ -169,6 +169,7 @@ class DriverViewModel : ViewModel() {
     }
 
     fun sendDriverLocation(driverId: String, lat: Double, lng: Double, isOnline: Boolean? = null) {
+        if (_uiState.value.isTestMode) return
         val db = firestoreDb
         val shouldAlsoSyncRest = useCloudRestFallback && (db == null || !_uiState.value.isRealtimeConnected || isOnline != null)
         if (db != null) {
@@ -1644,6 +1645,90 @@ class DriverViewModel : ViewModel() {
         )
     }
 
+    fun enterQuickTestMode() {
+        registerFallbackJob?.cancel()
+        loginFallbackJob?.cancel()
+        approvalCheckFallbackJob?.cancel()
+        val testAccount = DriverAccount(
+            id = "test_driver_closed",
+            phone = "0900000000",
+            pass = "",
+            name = "Tài xế Dùng Thử",
+            vehicles = listOf(
+                DriverVehicle(VehicleType.BIKE, "29X1-888.88", VehicleApprovalStatus.OK),
+                DriverVehicle(VehicleType.CAR, "30A-999.99", VehicleApprovalStatus.OK)
+            ),
+            status = "approved",
+            provinceId = "hanoi",
+            zoneName = "Quận Hoàn Kiếm",
+            dataId = "test_driver_closed"
+        )
+        val notif = DriverNotificationItem(
+            title = "Chế độ dùng thử (Closed Test)",
+            message = "Nhấn 'Tạo chuyến mẫu (Test)' trên bản đồ để kiểm tra nhận chuyến, Google Maps, hoàn thành và cộng mã giảm giá vào ví."
+        )
+        _uiState.value = _uiState.value.copy(
+            isAuthLoading = false,
+            isAuthenticated = true,
+            isTestMode = true,
+            currentAccount = testAccount,
+            selectedVehicleType = VehicleType.BIKE,
+            isOnline = false,
+            isRealtimeConnected = false,
+            onlineSeconds = 0,
+            activeOffer = null,
+            currentTrip = null,
+            currentTripStage = TripStage.GOING_TO_PICKUP,
+            pendingCompleteTrip = null,
+            authError = "",
+            authInfo = "",
+            currentScreen = ScreenDestination.HOME,
+            notifications = listOf(notif) + _uiState.value.notifications
+        )
+    }
+
+    fun triggerTestTripOffer() {
+        val s = _uiState.value
+        if (!s.isTestMode || s.activeOffer != null || s.currentTrip != null) return
+        val baseLat = s.currentLat
+        val baseLng = s.currentLng
+        // Pickup ~350m north-east of current GPS, dropoff ~4.2km south-east
+        val pickupLat = baseLat + 0.0024
+        val pickupLng = baseLng + 0.0021
+        val dropoffLat = baseLat + 0.0315
+        val dropoffLng = baseLng + 0.0245
+        val pickupDist = calculateDistanceMeters(baseLat, baseLng, pickupLat, pickupLng).toInt().coerceAtLeast(150)
+        val tripDist = calculateDistanceMeters(pickupLat, pickupLng, dropoffLat, dropoffLng).toInt().coerceAtLeast(1000)
+        val offerId = sequenceId++
+        val offer = TripOffer(
+            id = offerId,
+            vt = s.selectedVehicleType,
+            a = "15 Tràng Tiền, Hoàn Kiếm, Hà Nội",
+            b = "AEON Mall Long Biên, Hà Nội",
+            mult = 1.0f,
+            amt = 60000L,
+            firestoreOrderId = "",
+            code = "TEST-${(1000..9999).random()}",
+            provinceId = s.currentAccount.provinceId,
+            zoneName = s.currentAccount.zoneName,
+            serviceType = if (s.selectedVehicleType == VehicleType.CAR) "car" else "bike",
+            pickupLat = pickupLat,
+            pickupLng = pickupLng,
+            dropoffLat = dropoffLat,
+            dropoffLng = dropoffLng,
+            distanceToCustomerMeters = pickupDist,
+            tripDistanceMeters = tripDist,
+            discountAmount = 15000L,
+            promoCode = "PTSHIP15"
+        )
+        _uiState.value = s.copy(
+            activeOffer = offer,
+            offerCountdownSec = 30,
+            offeredTripCount = s.offeredTripCount + 1,
+            feedbackMessage = "Đã tạo chuyến mẫu (mã giảm giá -15.000đ)."
+        )
+    }
+
     fun logout() {
         ordersListener?.remove()
         ordersListener = null
@@ -1656,16 +1741,19 @@ class DriverViewModel : ViewModel() {
         registerFallbackJob?.cancel()
         approvalCheckFallbackJob?.cancel()
         val acc = _uiState.value.currentAccount
-        if (_uiState.value.isOnline) {
+        if (_uiState.value.isOnline && !_uiState.value.isTestMode) {
             sendDriverLocation(acc.id, _uiState.value.currentLat, _uiState.value.currentLng, isOnline = false)
         }
         _uiState.value = _uiState.value.copy(
             isAuthenticated = false,
+            isTestMode = false,
             isOnline = false,
             isRealtimeConnected = false,
             onlineSeconds = 0,
             activeOffer = null,
             currentTrip = null,
+            currentTripStage = TripStage.GOING_TO_PICKUP,
+            pendingCompleteTrip = null,
             authScreen = AuthScreenType.LOGIN,
             currentScreen = ScreenDestination.HOME,
             authError = "",
@@ -1744,6 +1832,13 @@ class DriverViewModel : ViewModel() {
             isRealtimeConnected = if (nextOnline) _uiState.value.isRealtimeConnected else false
         )
         if (nextOnline) {
+            if (_uiState.value.isTestMode) {
+                _uiState.value = _uiState.value.copy(
+                    isRealtimeConnected = false,
+                    feedbackMessage = "Chế độ Test đang bật nhận chuyến. Nhấn 'Tạo chuyến mẫu (Test)' để thử ngay."
+                )
+                return
+            }
             val vehicleCodes = _uiState.value.approvedVehicles.map { it.type.code }.distinct()
             val db = firestoreDb
             val roundedLat = Math.round(_uiState.value.currentLat * 100000.0) / 100000.0
@@ -1971,7 +2066,7 @@ class DriverViewModel : ViewModel() {
         val comm = trip.commissionAmount(_uiState.value.commissionRate)
         val acc = _uiState.value.currentAccount
 
-        val db = firestoreDb
+        val db = if (_uiState.value.isTestMode) null else firestoreDb
         if (db != null) {
             if (trip.firestoreOrderId.isNotEmpty()) {
                 val orderId = trip.firestoreOrderId

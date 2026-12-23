@@ -48,7 +48,8 @@ fun AuthRootScreen(
     onLogin: (String, String) -> Unit,
     onRegister: (String, String, String, Boolean, String, Boolean, String, Boolean, Boolean, Boolean, Boolean, String, String) -> Unit,
     onCheckApproval: () -> Unit,
-    onSwitchAuthScreen: (AuthScreenType) -> Unit
+    onSwitchAuthScreen: (AuthScreenType) -> Unit,
+    onQuickTestMode: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -129,7 +130,8 @@ fun AuthRootScreen(
                         LoginCard(
                             state = state,
                             onLogin = onLogin,
-                            onGoToRegister = { onSwitchAuthScreen(AuthScreenType.REGISTER) }
+                            onGoToRegister = { onSwitchAuthScreen(AuthScreenType.REGISTER) },
+                            onQuickTestMode = onQuickTestMode
                         )
                     }
                     AuthScreenType.REGISTER -> {
@@ -156,7 +158,8 @@ fun AuthRootScreen(
 private fun LoginCard(
     state: DriverUiState,
     onLogin: (String, String) -> Unit,
-    onGoToRegister: () -> Unit
+    onGoToRegister: () -> Unit,
+    onQuickTestMode: () -> Unit
 ) {
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -291,8 +294,30 @@ private fun LoginCard(
                 )
             }
 
+            OutlinedButton(
+                onClick = onQuickTestMode,
+                enabled = !state.isAuthLoading,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_quick_test_mode"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.2.dp, PtLogoOrange),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color(0xFFFFF4EE),
+                    contentColor = PtLogoOrangeDeep
+                )
+            ) {
+                Text(
+                    text = "Vào dùng thử nhanh (Closed Test)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = PtLogoOrangeDeep
+                )
+            }
+
             Text(
-                text = "Kết nối trực tiếp máy chủ PTship (Realtime)",
+                text = "Dùng thử không cần đăng ký, không ghi dữ liệu thật lên máy chủ",
                 style = MaterialTheme.typography.labelSmall,
                 color = PtTextMuted,
                 textAlign = TextAlign.Center,
