@@ -20,3 +20,6 @@ debug.keystore
 app/build/
 .build-outputs/
 .aistudio/
+apk/
+*.aab
+*.apk
